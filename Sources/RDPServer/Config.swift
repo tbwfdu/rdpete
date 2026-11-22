@@ -86,6 +86,8 @@ public struct ServerConfig: Codable, Equatable, Sendable {
     public var publishedApp: String = ""
     /// Apps a client may pick with the .rdp "alternate shell" setting (bundle IDs or names).
     public var allowedClientApps: [String] = []
+    /// Host name (or address) written into exported .rdp files (empty = this Mac's host name).
+    public var rdpFileAddress: String = ""
     public init() {}
 
     static let defaultsKey = "ServerConfig"
@@ -120,6 +122,7 @@ public struct ServerConfig: Codable, Equatable, Sendable {
         lockAfterDisconnectSeconds = v(.lockAfterDisconnectSeconds, lockAfterDisconnectSeconds)
         autoUnlock = v(.autoUnlock, autoUnlock)
         publishedApp = v(.publishedApp, publishedApp); allowedClientApps = v(.allowedClientApps, allowedClientApps)
+        rdpFileAddress = v(.rdpFileAddress, rdpFileAddress)
     }
 
     public var dataDirectory: URL {

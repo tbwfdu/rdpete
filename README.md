@@ -94,33 +94,35 @@ disableremoteappcapscheck:i:1
 
 `remoteapplicationprogram` takes an app name or bundle ID (the `||` prefix is optional). Closing the app's last window, or quitting it, ends the session. Dragging a title bar or a window edge is handed to the client (local move and resize), so windows follow the mouse smoothly. One monitor is used: windows live on the client's primary monitor.
 
-### Signing the .rdp file
+### Signed .rdp files
 
-mstsc warns "Unknown remote connection" every time an unsigned .rdp file is opened. To stop it, sign the file with a certificate the PC trusts. On the Windows PC, in an Administrator PowerShell, create the certificate once and trust it:
+RDPete makes its own .rdp files, signed with a publisher certificate it generates and keeps (next to the TLS certificate in `~/Library/Application Support/RDPete`). Under Settings ▸ Apps:
 
-```
-$cert = New-SelfSignedCertificate -Subject "CN=RDPete Publisher" -CertStoreLocation Cert:\CurrentUser\My -KeyUsage DigitalSignature -NotAfter (Get-Date).AddYears(10) -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.1,1.3.6.1.5.5.7.3.3")
-```
-
-```
-$root = New-Object System.Security.Cryptography.X509Certificates.X509Store "Root","LocalMachine"; $root.Open("ReadWrite"); $root.Add($cert); $root.Close()
-```
+- **Export .rdp** beside an allowed app writes a RemoteApp file, or one for a full session that shows only that app. **Export Desktop .rdp…** writes one for the desktop. **Address in .rdp files** sets the host name the files connect to (default: this Mac's host name).
+- **Export Windows Trust Script…** writes `Trust-RDPete-Publisher.ps1`, which has the certificate built in. Run it once on each Windows PC in an Administrator PowerShell. It adds the certificate to the Local Machine Trusted Root store and adds its thumbprint to the `TrustedCertThumbprints` policy, keeping any thumbprints already there. It asks before each change. Add `-WhatIf` to see the changes without making them, or `-Remove` to undo them:
 
 ```
-New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" -Force | Out-Null
+powershell -ExecutionPolicy Bypass -File C:\Temp\Trust-RDPete-Publisher.ps1 -WhatIf
 ```
 
 ```
-Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" -Name TrustedCertThumbprints -Value $cert.Thumbprint
+powershell -ExecutionPolicy Bypass -File C:\Temp\Trust-RDPete-Publisher.ps1
 ```
 
-Then sign each .rdp file with `scripts/sign-rdp.ps1` (copy it to the PC). It works where `rdpsign.exe` fails with 0x80092004, and needs signing again after any edit to the file:
+- **Export Certificate…** writes the public certificate (`.cer`) for other ways of deploying it, such as Group Policy or MDM. Put it in Trusted Root Certification Authorities and add the thumbprint shown in Settings to `TrustedCertThumbprints`.
 
-```
-powershell -ExecutionPolicy Bypass -File C:\Temp\sign-rdp.ps1 -Path C:\Temp\Safari.rdp
+After that, mstsc opens RDPete's .rdp files without the "Unknown remote connection" warning. Editing a signed file breaks its signature, so export it again instead. **New Publisher Certificate…** replaces the certificate; PCs then need the new trust script.
+
+The private key never leaves the Mac. A PC that trusts the certificate accepts any .rdp file this Mac signs.
+
+From the command line:
+
+```bash
+/Applications/RDPete.app/Contents/MacOS/RDPete --export-rdp Safari --out ~/Desktop/Safari.rdp
+/Applications/RDPete.app/Contents/MacOS/RDPete --export-publisher ~/Desktop/RDPete-trust
 ```
 
-Trusting the certificate means the PC accepts any .rdp file signed with its key; the key never leaves that PC's certificate store.
+`scripts/sign-rdp.ps1` is still there for signing .rdp files on a Windows PC with a certificate of your own.
 
 ## Command line
 

@@ -14,6 +14,10 @@ struct CommandLineOptions {
     var listDisplays = false
     var resetCertificate = false
     var showFingerprint = false
+    var exportRDP: String?
+    var exportShell = false
+    var exportOut: String?
+    var exportPublisher: String?
     var dataDir: String?
 
     static let help = """
@@ -55,6 +59,10 @@ struct CommandLineOptions {
       --list-displays         list displays and their IDs
       --fingerprint           print the TLS certificate fingerprint
       --reset-certificate     delete the generated TLS certificate (a new one is made on start)
+      --export-rdp <app>      write a signed RemoteApp .rdp file for an app ("desktop" for the desktop)
+        --shell               ...as a full session showing only the app instead of RemoteApp
+        --out <file>          where to write it (default: ./<app>.rdp)
+      --export-publisher <dir>  write the .rdp signing certificate (.cer) and a Windows trust script
       --help                  this text
     """
 
@@ -102,6 +110,10 @@ struct CommandLineOptions {
             case "--list-displays": o.listDisplays = true
             case "--reset-certificate": o.resetCertificate = true
             case "--fingerprint": o.showFingerprint = true
+            case "--export-rdp": o.exportRDP = next()
+            case "--shell": o.exportShell = true
+            case "--out": o.exportOut = next()
+            case "--export-publisher": o.exportPublisher = next()
             default:
                 // Ignore arguments macOS adds when launching an app bundle.
                 if !a.hasPrefix("-psn_") && !a.hasPrefix("-NS") && !a.hasPrefix("-Apple") {
@@ -170,6 +182,37 @@ struct CommandLineOptions {
             ServerIdentity.reset(directory: cfg.dataDirectory)
             print("Certificate removed; a new one will be generated on next start.")
             return 0
+        }
+        if exportRDP != nil || exportPublisher != nil {
+            do {
+                let publisher = try RDPPublisher.loadOrCreate(directory: cfg.dataDirectory)
+                if let dir = exportPublisher {
+                    let d = URL(fileURLWithPath: (dir as NSString).expandingTildeInPath)
+                    try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+                    try publisher.certificateFile.write(to: d.appendingPathComponent("RDPete Publisher.cer"))
+                    let script = Data([0xEF, 0xBB, 0xBF]) + Data(publisher.trustScript.replacingOccurrences(of: "\n", with: "\r\n").utf8)
+                    try script.write(to: d.appendingPathComponent("Trust-RDPete-Publisher.ps1"))
+                    print("Wrote RDPete Publisher.cer and Trust-RDPete-Publisher.ps1 to \(d.path)")
+                    print("Thumbprint: \(publisher.thumbprint)")
+                }
+                if let app = exportRDP {
+                    let desktop = app.lowercased() == "desktop"
+                    let kind: RDPPublisher.Kind = desktop ? .desktop : (exportShell ? .shell : .remoteApp)
+                    let name = desktop ? ProcessInfo.processInfo.hostName : AppPublisherNames.status(app)
+                    if !desktop && name == "not found" { print("\(app) is not installed on this Mac."); return 1 }
+                    if !desktop && !cfg.allowedClientApps.contains(app) && cfg.publishedApp != app {
+                        print("Note: \(app) is not in the allowed apps list, so RDPete will refuse it until you add it.")
+                    }
+                    let data = try publisher.sign(RDPPublisher.rdpSettings(kind: kind, app: app, displayName: name, config: cfg))
+                    let out = exportOut ?? RDPPublisher.fileName(kind: kind, displayName: name)
+                    try data.write(to: URL(fileURLWithPath: (out as NSString).expandingTildeInPath))
+                    print("Wrote signed \(out)")
+                }
+                return 0
+            } catch {
+                print("\(error)")
+                return 1
+            }
         }
         if showFingerprint {
             do {

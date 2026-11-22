@@ -53,6 +53,26 @@ final class AppModel: ObservableObject {
         passwordIsSet = true
     }
 
+    /// The .rdp signing certificate, generated the first time it is needed.
+    @Published var publisher: RDPPublisher?
+
+    @discardableResult
+    func loadPublisher() -> RDPPublisher? {
+        if let publisher { return publisher }
+        do {
+            publisher = try RDPPublisher.loadOrCreate(directory: config.dataDirectory)
+        } catch {
+            lastError = "Publisher certificate: \(error)"
+        }
+        return publisher
+    }
+
+    func resetPublisher() {
+        RDPPublisher.reset(directory: config.dataDirectory)
+        publisher = nil
+        loadPublisher()
+    }
+
     func refreshPermissions() {
         screenRecording = Permissions.screenRecording
         accessibility = Permissions.accessibility

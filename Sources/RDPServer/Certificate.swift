@@ -77,8 +77,23 @@ public final class ServerIdentity {
         try? FileManager.default.removeItem(at: directory.appendingPathComponent("server-identity.pass"))
     }
 
-    /// Generates an RSA-2048 self-signed certificate with the system LibreSSL.
+    /// Generates the RSA-2048 self-signed TLS certificate.
     static func generate(p12URL: URL, passURL: URL) throws {
+        let host = ProcessInfo.processInfo.hostName
+        let short = host.components(separatedBy: ".").first ?? host
+        let cn = short.isEmpty ? "RDPete" : short
+        try generate(p12URL: p12URL, passURL: passURL, subject: "CN = \(cn)", extensions: """
+            basicConstraints = critical,CA:FALSE
+            keyUsage = critical,digitalSignature,keyEncipherment
+            extendedKeyUsage = serverAuth
+            subjectAltName = DNS:\(cn),DNS:\(cn).local,DNS:\(host)
+            """)
+        Log.info("generated self-signed TLS certificate for \(cn)")
+    }
+
+    /// Generates an RSA-2048 self-signed certificate (10 years) with the system LibreSSL and
+    /// stores it as an owner-only PKCS#12 plus its random password.
+    static func generate(p12URL: URL, passURL: URL, subject: String, extensions: String) throws {
         let fm = FileManager.default
         let dir = p12URL.deletingLastPathComponent()
         try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -86,21 +101,15 @@ public final class ServerIdentity {
         try fm.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: work) }
 
-        let host = ProcessInfo.processInfo.hostName
-        let short = host.components(separatedBy: ".").first ?? host
-        let cn = short.isEmpty ? "RDPete" : short
         let conf = """
         [req]
         distinguished_name = dn
         x509_extensions = ext
         prompt = no
         [dn]
-        CN = \(cn)
+        \(subject)
         [ext]
-        basicConstraints = critical,CA:FALSE
-        keyUsage = critical,digitalSignature,keyEncipherment
-        extendedKeyUsage = serverAuth
-        subjectAltName = DNS:\(cn),DNS:\(cn).local,DNS:\(host)
+        \(extensions)
         """
         try Data(conf.utf8).write(to: work.appendingPathComponent("req.cnf"))
         let password = Hash.random(24).hex
@@ -131,7 +140,6 @@ public final class ServerIdentity {
         guard writeOwnerOnly(Data(password.utf8), to: passURL), writeOwnerOnly(p12, to: p12URL) else {
             throw CertificateError.generation("cannot write identity files in \(dir.path)")
         }
-        Log.info("generated self-signed TLS certificate for \(cn)")
     }
 
     /// Creates a new file readable only by the owner (O_EXCL, mode 0600) and writes `data`.

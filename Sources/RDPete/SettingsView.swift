@@ -274,7 +274,10 @@ private struct PrivacyTab: View {
 }
 
 private struct AppsTab: View {
+    @EnvironmentObject var model: AppModel
     @State private var newApp = ""
+    @State private var confirmNewCertificate = false
+    @State private var exportMessage: String?
 
     var body: some View {
         ConfigEditor { $c in
@@ -292,6 +295,12 @@ private struct AppsTab: View {
                         Text(app)
                         Spacer()
                         Text(AppPublisherNames.status(app)).font(.caption).foregroundStyle(.secondary)
+                        Menu("Export .rdp") {
+                            Button("RemoteApp (app windows on the client desktop)…") { export(.remoteApp, app: app, config: c) }
+                            Button("Full session showing only this app…") { export(.shell, app: app, config: c) }
+                        }
+                        .fixedSize()
+                        .disabled(AppPublisherNames.status(app) == "not found")
                         Button(role: .destructive) { c.allowedClientApps.removeAll { $0 == app } } label: { Image(systemName: "minus.circle") }
                             .buttonStyle(.borderless)
                     }
@@ -305,10 +314,87 @@ private struct AppsTab: View {
                         newApp = ""
                     }.disabled(newApp.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                Text("A client picks one with the .rdp setting  alternate shell:s:Safari  (a name or bundle ID). Apps not listed are refused.")
+                Text("A client picks one with the .rdp setting  alternate shell:s:Safari  (a name or bundle ID). Apps not listed are refused. Apply changes before exporting.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Signed .rdp files") {
+                TextField("Address in .rdp files", text: $c.rdpFileAddress, prompt: Text(ProcessInfo.processInfo.hostName))
+                if let p = model.publisher {
+                    LabeledContent("Publisher", value: p.subject)
+                    LabeledContent("Thumbprint", value: p.thumbprint)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    if let exp = p.expires {
+                        LabeledContent("Expires", value: exp.formatted(date: .abbreviated, time: .omitted))
+                    }
+                }
+                HStack {
+                    Button("Export Desktop .rdp…") { export(.desktop, app: "", config: c) }
+                    Spacer()
+                    Button("Export Certificate…") { exportCertificate() }
+                    Button("Export Windows Trust Script…") { exportTrustScript() }
+                }
+                HStack {
+                    if let exportMessage { Text(exportMessage).font(.caption) }
+                    Spacer()
+                    Button("New Publisher Certificate…") { confirmNewCertificate = true }
+                }
+                Text("RDPete signs exported .rdp files with its own publisher certificate. To stop mstsc warning \"Unknown remote connection\", trust the certificate on each Windows PC once: run the exported trust script in an Administrator PowerShell (add -WhatIf for a dry run), or import the .cer into Trusted Root and add the thumbprint to the TrustedCertThumbprints policy.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .onAppear { model.loadPublisher() }
+        .confirmationDialog("Replace the publisher certificate?", isPresented: $confirmNewCertificate) {
+            Button("Replace", role: .destructive) {
+                model.resetPublisher()
+                exportMessage = "New certificate created. Trust it on each PC again and re-export your .rdp files."
+            }
+        } message: {
+            Text("PCs that trust the current certificate will warn about .rdp files signed with the new one until they trust it too. Files already signed keep working until the old certificate is removed from the PC.")
+        }
+    }
+
+    private func export(_ kind: RDPPublisher.Kind, app: String, config: ServerConfig) {
+        guard let publisher = model.loadPublisher() else { return }
+        let name: String
+        switch kind {
+        case .desktop: name = config.publishedApp.isEmpty ? ProcessInfo.processInfo.hostName : AppPublisherNames.status(config.publishedApp)
+        default: name = AppPublisherNames.status(app)
+        }
+        let text = RDPPublisher.rdpSettings(kind: kind, app: app, displayName: name, config: config)
+        do {
+            let data = try publisher.sign(text)
+            if let url = Self.save(name: RDPPublisher.fileName(kind: kind, displayName: name), type: UTType(filenameExtension: "rdp") ?? .data) {
+                try data.write(to: url)
+                exportMessage = "Saved \(url.lastPathComponent)."
+            }
+        } catch {
+            exportMessage = "Could not export: \(error)"
+        }
+    }
+
+    private func exportCertificate() {
+        guard let publisher = model.loadPublisher(),
+              let url = Self.save(name: "RDPete Publisher.cer", type: UTType(filenameExtension: "cer") ?? .data) else { return }
+        do { try publisher.certificateFile.write(to: url); exportMessage = "Saved \(url.lastPathComponent)." }
+        catch { exportMessage = "Could not save: \(error.localizedDescription)" }
+    }
+
+    private func exportTrustScript() {
+        guard let publisher = model.loadPublisher(),
+              let url = Self.save(name: "Trust-RDPete-Publisher.ps1", type: UTType(filenameExtension: "ps1") ?? .plainText) else { return }
+        // UTF-8 with a BOM, so Windows PowerShell 5.1 reads it correctly.
+        do { try (Data([0xEF, 0xBB, 0xBF]) + Data(publisher.trustScript.replacingOccurrences(of: "\n", with: "\r\n").utf8)).write(to: url)
+             exportMessage = "Saved \(url.lastPathComponent)." }
+        catch { exportMessage = "Could not save: \(error.localizedDescription)" }
+    }
+
+    private static func save(name: String, type: UTType) -> URL? {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.allowedContentTypes = [type]
+        panel.canCreateDirectories = true
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     static func describe(_ spec: String) -> String {
