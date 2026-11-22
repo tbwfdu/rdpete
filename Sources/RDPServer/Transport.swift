@@ -90,12 +90,23 @@ public final class Transport {
     private func handshake(_ ctx: SSLContext, allow: [OSStatus]) throws {
         // Long enough for a person to answer a client's certificate prompt: Windows App on
         // macOS holds the handshake open while its "verify certificate" dialog is showing.
-        let deadline = Date().addingTimeInterval(90)
+        let start = Date()
+        let deadline = start.addingTimeInterval(90)
+        var seen = (0, 0)
+        // Timeline of the handshake (who sent what, when), to tell a slow client from a slow server.
+        func trace(_ what: String) {
+            let now = (io.bytesRead, io.bytesWritten)
+            guard now != seen || what != "" else { return }
+            seen = now
+            Log.debug("TLS \(peer): +\(String(format: "%.2f", Date().timeIntervalSince(start))) s, read \(now.0) written \(now.1) bytes\(what)")
+        }
+        defer { trace(" (done)") }
         while true {
             let st = SSLHandshake(ctx)
+            trace("")
             if st == noErr { return }
             if allow.contains(st) { continue }
-            guard st == errSSLWouldBlock else { throw TransportError.tls(st) }
+            guard st == errSSLWouldBlock else { trace(" (error \(st))"); throw TransportError.tls(st) }
             if Date() > deadline { throw TransportError.io("TLS handshake timed out") }
             if io.takeProgress() { continue }
             try waitReadable()
@@ -272,9 +283,11 @@ private func transportRead(_ conn: SSLConnectionRef, _ data: UnsafeMutableRawPoi
 }
 
 private func transportWrite(_ conn: SSLConnectionRef, _ data: UnsafeRawPointer, _ length: UnsafeMutablePointer<Int>) -> OSStatus {
-    let fd = Unmanaged<IOContext>.fromOpaque(conn).takeUnretainedValue().fd
+    let io = Unmanaged<IOContext>.fromOpaque(conn).takeUnretainedValue()
+    let fd = io.fd
     let want = length.pointee
     var sent = 0
+    defer { io.bytesWritten &+= sent }
     while sent < want {
         let n = send(fd, data + sent, want - sent, 0)
         if n > 0 { sent += n; continue }
@@ -291,6 +304,7 @@ private func transportWrite(_ conn: SSLConnectionRef, _ data: UnsafeRawPointer, 
 final class IOContext {
     let fd: Int32
     var bytesRead = 0
+    var bytesWritten = 0
     private var lastSeen = 0
     init(fd: Int32) { self.fd = fd }
     func takeProgress() -> Bool { defer { lastSeen = bytesRead }; return bytesRead != lastSeen }
