@@ -93,7 +93,6 @@ final class RemoteAppSession {
             timer?.cancel()
             timer = nil
             for p in publishers.values { p.stop() }
-            if !known.isEmpty { output?.sendWindowOrders([WindowOrders.desktopNotMonitored()]) }
         }
     }
 
@@ -187,7 +186,8 @@ final class RemoteAppSession {
     private func appQuit(_ bundleID: String) {
         queue.async {
             self.publishers[bundleID] = nil
-            self.poll()
+            // The last app quitting ends the session without removing its windows first (see poll).
+            if !self.publishers.isEmpty { self.poll() }
             if self.publishers.isEmpty {
                 Log.info("RemoteApp: the last published app quit")
                 self.output?.railAllAppsQuit()
@@ -308,19 +308,18 @@ final class RemoteAppSession {
             let alive = existingWindowIDs(Set(vanished.map(\.id)))
             for var w in vanished where alive.contains(w.id) { w.minimized = true; windows.append(w) }
         }
-        // Closing the last window ends the session, as closing a Windows RemoteApp does
-        // (otherwise mstsc falls back to its "Starting your app" dialog).
-        if synced && windows.allSatisfy(\.isPopup) && !publishers.isEmpty && !testMode {
+        // Closing the last window ends the session, as closing a Windows RemoteApp does. The client
+        // is never told the last window went away: with no windows mstsc shows its "Starting your
+        // app" dialog. A short grace period covers an app replacing one window with another.
+        if synced && windows.allSatisfy(\.isPopup) && !testMode {
             emptyPolls += 1
-            if emptyPolls == 15 {
+            if emptyPolls == 5 {
                 Log.info("RemoteApp: the app's last window closed; ending the session")
-                if !known.isEmpty { output?.sendWindowOrders(known.keys.map { WindowOrders.deleteWindow($0) }); known.removeAll() }
                 output?.railAllAppsQuit()
-                return
             }
-        } else {
-            emptyPolls = 0
+            return
         }
+        emptyPolls = 0
         var orders: [[UInt8]] = []
         if debug.contains("desktop") && !synced && !windows.isEmpty { orders.append(WindowOrders.desktop(arcBegan: true)) }
         let ids = Set(windows.map(\.id))
