@@ -57,6 +57,10 @@ final class EGFXGraphics {
     private var railWindows: [RailWindow] = []
     private var windowSurfaces: [UInt32: (surface: UInt16, width: Int, height: Int)] = [:]
     private var nextWindowSurface: UInt16 = 0x0100
+    /// RemoteApp: stop refreshing window surfaces, so a closing window keeps its last image.
+    private var railFrozen = false
+
+    func setRailFrozen(_ frozen: Bool) { lock.lock(); railFrozen = frozen; lock.unlock() }
     private var uncountedFrames = Set<UInt32>()
     /// Serialises everything sent on the graphics channel that depends on the window list.
     private let sendLock = NSLock()
@@ -440,7 +444,8 @@ final class EGFXGraphics {
     /// SurfaceToSurface copies from the desktop surface into each window surface. Hold `sendLock`.
     private func windowCopies(from desktop: UInt16, geometry g: SessionGeometry) -> [[UInt8]] {
         guard railMode else { return [] }
-        lock.lock(); let windows = railWindows; lock.unlock()
+        lock.lock(); let windows = railWindows, frozen = railFrozen; lock.unlock()
+        guard !frozen else { return [] }
         var out: [[UInt8]] = []
         for w in windows {
             guard let ws = windowSurfaces[w.id] else { continue }

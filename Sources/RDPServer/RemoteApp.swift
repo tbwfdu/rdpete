@@ -11,6 +11,8 @@ protocol RemoteAppOutput: AnyObject {
     func railWindowsChanged(_ windows: [EGFXGraphics.RailWindow])
     func railAppsChanged(bundleIDs: [String])
     func railAllAppsQuit()
+    /// Keep the client's window images as they are (a window is closing) or resume updating them.
+    func railFreezeContent(_ frozen: Bool)
 }
 
 /// Maps a window's AXUIElement to its CGWindowID (private but long-standing HIServices call).
@@ -31,6 +33,9 @@ final class RemoteAppSession {
     private var synced = false
     /// Consecutive polls with no windows at all after the app had some: the user closed the last one.
     private var emptyPolls = 0
+    /// Content is frozen because the last window looks like it is closing (see `freezeForClose`).
+    private var frozenForClose = false
+    private var frozenAt = Date.distantPast
     /// Windows the client asked to minimize, until they leave the screen.
     private var minimizing = Set<UInt32>()
     /// Last on-screen geometry seen for each window, to tell when an animation has settled.
@@ -116,6 +121,7 @@ final class RemoteAppSession {
         case let .syscommand(id, command):
             queue.async {
                 if command == RAIL.scMinimize { self.minimizing.insert(id) } else { self.minimizing.remove(id) }
+                if command == RAIL.scClose { self.freezeForClose(windowID: id) }
             }
             DispatchQueue.main.async { self.sysCommand(id, command) }
         case let .windowMove(id, l, t, r, b):
@@ -312,6 +318,7 @@ final class RemoteAppSession {
         // is never told the last window went away: with no windows mstsc shows its "Starting your
         // app" dialog. A short grace period covers an app replacing one window with another.
         if synced && windows.allSatisfy(\.isPopup) && !testMode {
+            if !frozenForClose { frozenForClose = true; frozenAt = Date(); output?.railFreezeContent(true) }
             emptyPolls += 1
             if emptyPolls == 5 {
                 Log.info("RemoteApp: the app's last window closed; ending the session")
@@ -320,6 +327,11 @@ final class RemoteAppSession {
             return
         }
         emptyPolls = 0
+        // Windows are back (or a close never happened): resume updating them.
+        if frozenForClose && Date().timeIntervalSince(frozenAt) > 1 {
+            frozenForClose = false
+            output?.railFreezeContent(false)
+        }
         var orders: [[UInt8]] = []
         if debug.contains("desktop") && !synced && !windows.isEmpty { orders.append(WindowOrders.desktop(arcBegan: true)) }
         let ids = Set(windows.map(\.id))
@@ -479,6 +491,7 @@ final class RemoteAppSession {
                 continue                                    // the client owns the drag
             }
             if down, beginLocalMove(x: Int(x), y: Int(y)) { continue }
+            if down, let id = closeButtonWindow(x: Int(x), y: Int(y)) { queue.async { self.freezeForClose(windowID: id) } }
             out.append(e)
         }
         return out
@@ -595,6 +608,37 @@ final class RemoteAppSession {
             e = p as! AXUIElement
         }
         return false
+    }
+
+    /// Freezes window content when the last app window is about to close, so the client keeps
+    /// showing it (rather than the black left behind) until the session ends. Runs on `queue`.
+    private func freezeForClose(windowID: UInt32) {
+        let open = known.values.filter { !$0.isPopup && !$0.minimized }
+        guard open.count == 1, open[0].id == windowID, !frozenForClose else { return }
+        frozenForClose = true
+        frozenAt = Date()
+        output?.railFreezeContent(true)
+        // If the close does not happen (a "close all tabs?" sheet, for example), the next poll more
+        // than a second later finds the window still open and resumes updates.
+    }
+
+    /// The window whose close button is at (x, y), if any.
+    private func closeButtonWindow(x: Int, y: Int) -> UInt32? {
+        let (target, g, display) = queue.sync { () -> (WindowOrders.Window?, SessionGeometry, CGDirectDisplayID) in
+            (lastZ.compactMap { known[$0] }.first { w in
+                !w.isPopup && !w.minimized && x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height
+            }, geometry, displayID)
+        }
+        guard let w = target else { return nil }
+        let db = CGDisplayBounds(display)
+        let px = db.minX + CGFloat(x) * db.width / CGFloat(max(1, g.pixelWidth))
+        let py = db.minY + CGFloat(y) * db.height / CGFloat(max(1, g.pixelHeight))
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(px), Float(py), &hit) == .success,
+              let el = hit else { return nil }
+        var sub: CFTypeRef?
+        AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub)
+        return (sub as? String) == (kAXCloseButtonSubrole as String) ? w.id : nil
     }
 
     /// Window server IDs that still exist, on screen or not.
