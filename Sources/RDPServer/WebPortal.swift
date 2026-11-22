@@ -72,9 +72,10 @@ final class WebPortal {
             let host = RDPServer.host(of: addr)
             lock.lock()
             let busy = active >= maxConnections
-            if !busy { active += 1 }
+            let refuse = busy || server.isLockedOut("web " + host)
+            if !refuse { active += 1 }
             lock.unlock()
-            if busy || server.isLockedOut(host) { Darwin.close(cfd); continue }
+            if refuse { Darwin.close(cfd); continue }
             let transport = Transport(fd: cfd, peer: host)
             let t = Thread { [weak self] in
                 self?.serve(transport)
@@ -146,7 +147,7 @@ final class WebPortal {
         guard req.method == "GET" || head else {
             return reply(405, "Method Not Allowed", [("Allow", "GET, HEAD")], [], keepAlive: false)
         }
-        if server.isLockedOut(peer) {
+        if server.isLockedOut("web " + peer) {
             return reply(403, "Forbidden", [], Array("Too many failed logins; try again in 5 minutes.".utf8), keepAlive: false)
         }
 
@@ -308,12 +309,12 @@ final class WebPortal {
                 do {
                     let who = try ntlm.authenticate(token)
                     conn.authenticated = true
-                    server.recordAuthSuccess(address: peer)
+                    server.recordAuthSuccess(address: "web " + peer)
                     Log.info("web \(peer): NTLM login as \(who.domain.isEmpty ? "" : who.domain + "\\")\(who.user)")
                     return .ok
                 } catch {
                     Log.warning("web \(peer): failed NTLM login (\(error))")
-                    server.recordAuthFailure(address: peer)
+                    server.recordAuthFailure(address: "web " + peer)
                     return .failed
                 }
             default:
@@ -333,9 +334,9 @@ final class WebPortal {
                     good = MacAccount.verify(user: config.username, password: creds.password)
                 }
             }
-            if good { server.recordAuthSuccess(address: peer); return .ok }
+            if good { server.recordAuthSuccess(address: "web " + peer); return .ok }
             Log.warning("web \(peer): failed login for \(user)")
-            server.recordAuthFailure(address: peer)
+            server.recordAuthFailure(address: "web " + peer)
             return .failed
         }
         return .failed
