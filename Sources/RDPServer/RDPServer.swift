@@ -34,8 +34,7 @@ public final class RDPServer {
     public private(set) var config: ServerConfig
     private let credentials: CredentialStore
     private var identity: ServerIdentity?
-    private var listenFD: Int32 = -1
-    private var acceptThread: Thread?
+    private var listenFDs: [Int32] = []
     private var portal: WebPortal?
     private let lock = NSLock()
     private var connections: [UUID: RDPConnection] = [:]
@@ -69,14 +68,14 @@ public final class RDPServer {
             Log.warning("NLA is required but no password is set for \(config.username); clients will be refused")
         }
 
-        let fd = try RDPServer.makeListener(address: config.bindAddress, port: config.port)
-        listenFD = fd
-        let t = Thread { [weak self] in self?.acceptLoop(fd) }
-        t.name = "rdpete.accept"
-        t.start()
-        acceptThread = t
+        listenFDs = try Listener.open(config: config, port: config.port)
+        for fd in listenFDs {
+            let t = Thread { [weak self] in self?.acceptLoop(fd) }
+            t.name = "rdpete.accept"
+            t.start()
+        }
         if !config.testPattern { ConsoleMonitor.shared.start() }
-        Log.info("listening on \(config.bindAddress):\(config.port)")
+        Log.info("listening on \(Listener.describe(config: config, port: config.port))")
         var portalURL = ""
         if config.webPortal {
             // The portal is optional: a failure is logged and RDP keeps running.
@@ -99,10 +98,9 @@ public final class RDPServer {
     public func stop() {
         portal?.stop()
         portal = nil
-        if listenFD >= 0 {
-            Darwin.shutdown(listenFD, SHUT_RDWR)
-            Darwin.close(listenFD)
-            listenFD = -1
+        if !listenFDs.isEmpty {
+            for fd in listenFDs { Darwin.shutdown(fd, SHUT_RDWR); Darwin.close(fd) }
+            listenFDs = []
             Log.info("listener stopped")
         }
         lock.lock()
@@ -114,7 +112,7 @@ public final class RDPServer {
     }
 
     public func update(config: ServerConfig) throws {
-        let wasRunning = listenFD >= 0
+        let wasRunning = !listenFDs.isEmpty
         self.config = config
         if wasRunning { try start() }
     }
@@ -122,40 +120,6 @@ public final class RDPServer {
     public func disconnectSession() {
         lock.lock(); let s = activeSession; lock.unlock()
         s?.terminate(errorInfo: ShareControl.errinfoRPCInitiatedDisconnect, wait: false)
-    }
-
-    static func makeListener(address: String, port: UInt16) throws -> Int32 {
-        let loopbackOnly = address == "127.0.0.1" || address == "localhost"
-        let fd = socket(loopbackOnly ? AF_INET : AF_INET6, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw TransportError.io("socket: \(String(cString: strerror(errno)))") }
-        var on: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
-        let rc: Int32
-        if loopbackOnly {
-            var a = sockaddr_in()
-            a.sin_family = sa_family_t(AF_INET)
-            a.sin_port = port.bigEndian
-            a.sin_addr.s_addr = inet_addr("127.0.0.1")
-            rc = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-        } else {
-            var off: Int32 = 0
-            setsockopt(fd, Int32(IPPROTO_IPV6), IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
-            var a = sockaddr_in6()
-            a.sin6_family = sa_family_t(AF_INET6)
-            a.sin6_port = port.bigEndian
-            a.sin6_addr = in6addr_any
-            rc = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
-        }
-        guard rc == 0 else {
-            let msg = String(cString: strerror(errno))
-            Darwin.close(fd)
-            throw TransportError.io("cannot listen on port \(port): \(msg)")
-        }
-        guard listen(fd, 16) == 0 else {
-            Darwin.close(fd)
-            throw TransportError.io("listen: \(String(cString: strerror(errno)))")
-        }
-        return fd
     }
 
     private func acceptLoop(_ fd: Int32) {

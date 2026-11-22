@@ -42,6 +42,8 @@ The app is signed with the Developer ID certificate also used for Outpost (`Deve
 2. On **Permissions**, grant **Screen Recording** and **Accessibility**. macOS may need RDPete restarted after granting Screen Recording.
 3. The server listens on port 3389. **Copy Address** in the menu gives you the host name.
 
+Under **General**, **Listen on** limits connections to one network interface (Ethernet, Wi-Fi, a VPN, or this Mac only), and **IP versions** picks IPv4, IPv6 or both. The web page follows the same settings. A chosen interface keeps working when its address changes; if it is missing when the server starts, the server reports an error instead of listening everywhere.
+
 ## Connecting
 
 - **Windows App (Mac/iPad/iPhone)** or **mstsc**: add a PC with your Mac's host name or IP, user name = your Mac short user name. Accept the certificate prompt; RDPete shows the SHA-256 fingerprint under Security so you can verify it.
@@ -163,6 +165,7 @@ The certificate must match the address the clients use. If you set **Address in 
 /Applications/RDPete.app/Contents/MacOS/RDPete --check-permissions
 /Applications/RDPete.app/Contents/MacOS/RDPete --headless --verbose
 /Applications/RDPete.app/Contents/MacOS/RDPete --headless --web-portal
+/Applications/RDPete.app/Contents/MacOS/RDPete --headless --interface en0 --ip 4
 ```
 
 ### Self-test with the probe client

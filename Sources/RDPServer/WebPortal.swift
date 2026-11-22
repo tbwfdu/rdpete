@@ -15,7 +15,7 @@ final class WebPortal {
     private let identity: ServerIdentity
     private let publisher: RDPPublisher
     private let credentials: CredentialStore
-    private var listenFD: Int32 = -1
+    private var listenFDs: [Int32] = []
     private let lock = NSLock()
     private var active = 0
     private var iconCache: [String: [UInt8]] = [:]
@@ -43,20 +43,20 @@ final class WebPortal {
     }
 
     func start() throws {
-        let fd = try RDPServer.makeListener(address: config.bindAddress, port: config.webPortalPort)
-        listenFD = fd
-        let t = Thread { [weak self] in self?.acceptLoop(fd) }
-        t.name = "rdpete.web.accept"
-        t.start()
+        listenFDs = try Listener.open(config: config, port: config.webPortalPort)
+        for fd in listenFDs {
+            let t = Thread { [weak self] in self?.acceptLoop(fd) }
+            t.name = "rdpete.web.accept"
+            t.start()
+        }
         let base = "https://\(ProcessInfo.processInfo.hostName):\(config.webPortalPort)"
         Log.info("web portal on \(base)/ (feed \(base)\(Self.feedPath))")
     }
 
     func stop() {
-        guard listenFD >= 0 else { return }
-        Darwin.shutdown(listenFD, SHUT_RDWR)
-        Darwin.close(listenFD)
-        listenFD = -1
+        guard !listenFDs.isEmpty else { return }
+        for fd in listenFDs { Darwin.shutdown(fd, SHUT_RDWR); Darwin.close(fd) }
+        listenFDs = []
         Log.info("web portal stopped")
     }
 

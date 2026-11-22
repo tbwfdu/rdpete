@@ -89,6 +89,7 @@ private struct ConfigEditor<Content: View>: View {
 
 private struct GeneralTab: View {
     @EnvironmentObject var model: AppModel
+    @State private var interfaces = NetworkInterface.all()
 
     var body: some View {
         ConfigEditor { $c in
@@ -104,9 +105,21 @@ private struct GeneralTab: View {
                     Button("Disconnect") { model.server.disconnectSession() }
                 }
                 TextField("Port", value: $c.port, format: .number.grouping(.never))
-                Picker("Listen on", selection: $c.bindAddress) {
-                    Text("All interfaces").tag("0.0.0.0")
-                    Text("This Mac only (127.0.0.1)").tag("127.0.0.1")
+                Picker("Listen on", selection: Binding(get: { c.effectiveInterface },
+                                                       set: { c.listenInterface = $0; c.bindAddress = "0.0.0.0" })) {
+                    Text("All interfaces").tag("")
+                    Text("This Mac only (loopback)").tag(NetworkInterface.loopback)
+                    ForEach(interfaces) { i in
+                        Text(i.addresses.isEmpty ? "\(i.displayName) (\(i.name))"
+                                                 : "\(i.displayName) (\(i.name)) \(i.addresses[0])").tag(i.name)
+                    }
+                    let chosen = c.effectiveInterface
+                    if !chosen.isEmpty, chosen != NetworkInterface.loopback, !interfaces.contains(where: { $0.name == chosen }) {
+                        Text("\(chosen) (not connected)").tag(chosen)
+                    }
+                }
+                Picker("IP versions", selection: $c.ipVersions) {
+                    ForEach(IPVersions.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 Toggle("Start server when RDPete opens", isOn: $c.startOnLaunch)
                 Toggle("Open RDPete at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))

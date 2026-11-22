@@ -31,6 +31,8 @@ struct CommandLineOptions {
       --headless              run without UI, logging to stderr (Ctrl-C to stop)
       --port <n>              listen port (default 3389)
       --bind <addr>           0.0.0.0 (all interfaces) or 127.0.0.1
+      --interface <name>      accept connections only on this interface (en0, lo0, ...)
+      --ip <both|4|6>         IP versions to listen on (default both)
       --user <name>           account name clients log in with
       --password <pass>       use this password for this run only (not stored)
       --no-nla                allow TLS-only security (credentials checked after TLS)
@@ -86,6 +88,14 @@ struct CommandLineOptions {
             case "--headless": o.headless = true
             case "--port": let v = UInt16(next()) ?? 3389; o.overrides.append { $0.port = v }
             case "--bind": let v = next(); o.overrides.append { $0.bindAddress = v }
+            case "--interface": let v = next(); o.overrides.append { $0.listenInterface = v }
+            case "--ip":
+                let v = next()
+                guard let ip: IPVersions = ["both": .both, "4": .ipv4, "6": .ipv6, "ipv4": .ipv4, "ipv6": .ipv6][v.lowercased()] else {
+                    FileHandle.standardError.write(Data("--ip takes both, 4 or 6\n".utf8))
+                    exit(2)
+                }
+                o.overrides.append { $0.ipVersions = ip }
             case "--user": let v = next(); o.overrides.append { $0.username = v }
             case "--password": o.password = next()
             case "--no-nla": o.overrides.append { $0.requireNLA = false }

@@ -40,7 +40,11 @@ public enum H264Profile: String, Codable, CaseIterable, Sendable {
 
 public struct ServerConfig: Codable, Equatable, Sendable {
     public var port: UInt16 = 3389
+    /// Older setting: "127.0.0.1" meant loopback only. Superseded by `listenInterface`.
     public var bindAddress: String = "0.0.0.0"
+    /// BSD name of the only interface to accept connections on ("" = all, "lo0" = this Mac only).
+    public var listenInterface: String = ""
+    public var ipVersions: IPVersions = .both
     public var username: String = NSUserName()
     /// Require Network Level Authentication (CredSSP). Strongly recommended.
     public var requireNLA: Bool = true
@@ -111,6 +115,7 @@ public struct ServerConfig: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func v<T: Decodable>(_ k: CodingKeys, _ d: T) -> T { (try? c.decodeIfPresent(T.self, forKey: k)) ?? nil ?? d }
         port = v(.port, port); bindAddress = v(.bindAddress, bindAddress); username = v(.username, username)
+        listenInterface = v(.listenInterface, listenInterface); ipVersions = v(.ipVersions, ipVersions)
         requireNLA = v(.requireNLA, requireNLA); allowMacAccountLogin = v(.allowMacAccountLogin, allowMacAccountLogin)
         displayMode = v(.displayMode, displayMode); mirrorDisplayID = v(.mirrorDisplayID, mirrorDisplayID)
         hidpi = v(.hidpi, hidpi); maxWidth = v(.maxWidth, maxWidth); maxHeight = v(.maxHeight, maxHeight)
@@ -127,6 +132,12 @@ public struct ServerConfig: Codable, Equatable, Sendable {
         publishedApp = v(.publishedApp, publishedApp); allowedClientApps = v(.allowedClientApps, allowedClientApps)
         rdpFileAddress = v(.rdpFileAddress, rdpFileAddress)
         webPortal = v(.webPortal, webPortal); webPortalPort = v(.webPortalPort, webPortalPort)
+    }
+
+    /// The interface to listen on, honouring the older loopback-only `bindAddress`.
+    public var effectiveInterface: String {
+        if !listenInterface.isEmpty { return listenInterface }
+        return ["127.0.0.1", "localhost", "::1"].contains(bindAddress) ? NetworkInterface.loopback : ""
     }
 
     /// Extra names for the generated TLS certificate: the address written into .rdp files.
