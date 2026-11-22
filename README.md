@@ -1,0 +1,142 @@
+# RDPete
+
+An RDP server for macOS, written from Microsoft's open protocol specifications in Swift with no third-party dependencies. It runs as a menu-bar app (or headless) and lets standard RDP clients (Windows `mstsc`, Microsoft Windows App on macOS/iOS/Android, FreeRDP) control your Mac.
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Security | TLS 1.2 (self-signed or your own PKCS#12), NLA via CredSSP v2-v6 with NTLMv2, raw or SPNEGO-wrapped; public-key binding (MITM protection); downgrade check; 5-strike lockout per IP; handshake timeout |
+| Video | Graphics Pipeline (MS-RDPEGFX) with hardware H.264 (AVC420) via VideoToolbox, low-latency rate control, frame-acknowledge flow control; uncompressed EGFX fallback; legacy bitmap updates for clients without EGFX |
+| Display | Virtual display sized to the client (HiDPI aware) via `CGVirtualDisplay`; live resize when you resize the client window (MS-RDPEDISP); or mirror a physical screen |
+| Input | Keyboard (scancode map incl. ISO/JIS keys, Unicode input), mouse with double/triple click, drag, wheel and horizontal wheel, extra buttons; Ctrl/⌘ mapping per client OS |
+| Pointer | Native cursor shapes (incl. large/Retina cursors) drawn by the client, with caching |
+| Audio | System audio to the client (rdpsnd, PCM 48 kHz / 44.1 kHz) |
+| Clipboard | Text and images, both directions (cliprdr) |
+| Sessions | One active session; a new authenticated login takes over (the old client is told why); the display is woken and kept awake while connected |
+| Privacy | This Mac's screens go dark during a session; using its own keyboard or mouse locks it; it locks itself a set time after the session ends (cancelled if you reconnect) |
+| Locked Mac | The client sees a "locked" screen instead of the desktop and can type the Mac password to unlock; optionally RDPete unlocks with the session password at connect (only if it is the Mac login password). Refuses sessions while another user has the screen |
+| RemoteApp | Mac app windows appear as native windows on the client (MS-RDPERP), with taskbar buttons, icons, popups and a menu strip; launched via `remoteapplicationprogram` in an .rdp file |
+| Published app | Show one app instead of the desktop: it is launched, kept frontmost and maximized, other apps are hidden and left out of the picture, app-switching shortcuts are blocked, and quitting it ends the session. Set one for everyone, or let clients pick from an allowed list with the .rdp `alternate shell` setting |
+
+## Requirements
+
+- macOS 15 or later (Apple silicon or Intel)
+- Xcode 16+ / Swift 6 toolchain to build
+
+## Build and install
+
+```bash
+scripts/build-app.sh
+ditto build/RDPete.app /Applications/RDPete.app
+open /Applications/RDPete.app
+```
+
+The app is signed with the Developer ID certificate also used for Outpost (`Developer ID Application: Peter Lindley (ZV33P8H324)`), with the hardened runtime and a secure timestamp. Because the identity is stable, macOS keeps the permissions you grant across rebuilds. Override with `RDPETE_SIGN_IDENTITY` (`-` for ad-hoc), or set `RDPETE_NO_TIMESTAMP=1` to build offline.
+
+`swift build` and `swift test` also work for development. `scripts/dev-build.sh` builds with `swiftc` directly when SwiftPM is unavailable.
+
+## First run
+
+1. RDPete opens its Settings window. On **Security**, set the password clients will log in with (by default it must match your macOS login password; untick that to use a separate one). Only an NTLM hash is stored, in your keychain.
+2. On **Permissions**, grant **Screen Recording** and **Accessibility**. macOS may need RDPete restarted after granting Screen Recording.
+3. The server listens on port 3389. **Copy Address** in the menu gives you the host name.
+
+## Connecting
+
+- **Windows App (Mac/iPad/iPhone)** or **mstsc**: add a PC with your Mac's host name or IP, user name = your Mac short user name. Accept the certificate prompt; RDPete shows the SHA-256 fingerprint under Security so you can verify it.
+- **FreeRDP**: `sdl-freerdp3 /v:mac.local /u:you /p:'…' /gfx:AVC420 /dynamic-resolution /sound /clipboard`
+
+Resizing the client window resizes the Mac's virtual display. With a Retina client set to 150% scaling or more, RDPete serves a HiDPI desktop.
+
+## Display modes
+
+| Mode | Behaviour |
+|---|---|
+| Virtual (default) | A virtual display at the client's size becomes the main screen; physical screens mirror it so every window is reachable. The local screen shows the session. |
+| Extend | A virtual display is added next to the physical screens. |
+| Mirror | Shares an existing screen at its own resolution (no resize). |
+
+The virtual display and any mirroring are removed when the session ends or RDPete quits.
+
+## Privacy and locking
+
+Settings ▸ Privacy. Defaults: screens dark during sessions, lock on local keyboard/mouse use, lock 30 s after a session ends, auto-unlock on.
+
+The screens are darkened by setting each physical display's gamma table to black. What the client sees is unaffected, and macOS restores normal gamma if RDPete quits or crashes. Someone at the Mac can still type their password blind; with "lock on local use" on, the first key or click locks it.
+
+## Publishing a single app
+
+Settings ▸ Apps. Either set **Published app** (every session shows that app), or add apps to **Apps clients may request** and pick one per connection with a line in the client's .rdp file:
+
+```
+alternate shell:s:Safari
+```
+
+The value is an app name or bundle ID. A request for an app that is not listed is refused. Windows shell paths such as `explorer.exe` are ignored, so ordinary .rdp files still get the desktop.
+
+In this mode the client shows one window containing the app (maximized, with the Mac's menu bar). For separate native windows, use RemoteApp.
+
+## RemoteApp
+
+Each window of the app becomes its own window on the client's desktop, with a taskbar button and icon. The app's Mac menus appear as a slim strip at the top-left of the screen, and menus and popups open as their own windows. Title bars are the Mac's: drag them to move a window, use the Mac's buttons, or close, minimise and maximise from the Windows taskbar.
+
+The app must be allowed under Settings ▸ Apps (or be the Published app). Save this as an .rdp file on the Windows PC and open it:
+
+```
+full address:s:mac.mini
+username:s:you
+remoteapplicationmode:i:1
+remoteapplicationprogram:s:||Calculator
+remoteapplicationname:s:Calculator
+disableremoteappcapscheck:i:1
+```
+
+`remoteapplicationprogram` takes an app name or bundle ID (the `||` prefix is optional). Quitting the last app ends the session. One monitor is used: windows live on the client's primary monitor.
+
+## Command line
+
+`RDPete --help` lists everything. Common uses:
+
+```bash
+/Applications/RDPete.app/Contents/MacOS/RDPete --set-password
+/Applications/RDPete.app/Contents/MacOS/RDPete --check-permissions
+/Applications/RDPete.app/Contents/MacOS/RDPete --headless --verbose
+```
+
+### Self-test with the probe client
+
+`rdpete-probe` is a minimal RDP client that runs the whole handshake (TLS, NLA, MCS, capabilities, graphics pipeline), decodes H.264 frames with VideoToolbox, tests resize, and saves a frame:
+
+```bash
+/Applications/RDPete.app/Contents/MacOS/rdpete-probe -u you -p 'password' --resize 1280x720 --out /tmp/frame.png localhost
+```
+
+For protocol work without any permissions, run the server with `--test-pattern`, which serves a synthetic animated image.
+
+## Troubleshooting
+
+- **Logs:** menu ▸ Show Log File (`~/Library/Logs/RDPete/rdpete.log`); enable Verbose logging in Settings for detail.
+- **Client says the server requires NLA / refuses:** no password is set. Set one under Security, or turn off "Require NLA" and configure the client for TLS-only (`enablecredsspsupport:i:0` in an .rdp file).
+- **Black screen:** Screen Recording permission missing, or granted to an older build. Remove RDPete from the list in System Settings and add it again.
+- **Mouse/keyboard do nothing:** Accessibility permission (same fix).
+- **Locked out:** five failed logons from one address block it for five minutes.
+
+## Limitations
+
+- One session at a time, showing the logged-in user's desktop. macOS has no supported way to run a second independent GUI session, and RDPete cannot log in at the login window.
+- At the lock screen the client sees a placeholder, not the real lock screen; type the password blind (or use auto-unlock).
+- Not implemented: UDP transport, AVC444, drive/printer/smart-card redirection, file copy over the clipboard, microphone input, multiple client monitors (the primary monitor is used).
+- Uses the private `CGVirtualDisplay` API and SecureTransport (deprecated but functional, TLS 1.2). A future macOS could change either.
+
+## Layout
+
+```
+Sources/RDPCore     protocol (pure Swift, unit tested): X.224, MCS/GCC, capabilities, fast-path,
+                    NTLM/CredSSP/SPNEGO, static + dynamic channels, EGFX, rdpsnd, cliprdr, rdpdr
+Sources/RDPServer   macOS side: TLS transport, connection state machine, ScreenCaptureKit,
+                    VideoToolbox, CGVirtualDisplay, CGEvent input, pointer, audio, clipboard
+Sources/RDPete      menu-bar app, settings UI, command line
+Sources/RDPProbe    rdpete-probe test client
+Tests/RDPCoreTests  includes MS-NLMP test vectors
+```

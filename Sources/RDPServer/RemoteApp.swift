@@ -1,0 +1,412 @@
+import Foundation
+import AppKit
+import ApplicationServices
+import RDPCore
+
+/// What the RemoteApp session needs from the connection.
+protocol RemoteAppOutput: AnyObject {
+    var config: ServerConfig { get }
+    func sendRail(_ message: [UInt8])
+    func sendWindowOrders(_ orders: [[UInt8]])
+    func railWindowsChanged(_ windows: [EGFXGraphics.RailWindow])
+    func railAppsChanged(bundleIDs: [String])
+    func railAllAppsQuit()
+}
+
+/// Maps a window's AXUIElement to its CGWindowID (private but long-standing HIServices call).
+@_silgen_name("_AXUIElementGetWindow")
+private func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
+
+/// A RemoteApp (RAIL) session: each window of the published apps becomes a native client window.
+final class RemoteAppSession {
+    private weak var output: RemoteAppOutput?
+    private let testMode: Bool
+    private let queue = DispatchQueue(label: "rdpete.rail", qos: .userInteractive)
+    private var displayID: CGDirectDisplayID
+    private var geometry: SessionGeometry
+    private var publishers: [String: AppPublisher] = [:]   // bundle ID -> publisher
+    private var known: [UInt32: WindowOrders.Window] = [:]
+    private var lastZ: [UInt32] = []
+    private var lastActive: UInt32 = 0
+    private var synced = false
+    private var timer: DispatchSourceTimer?
+    private var iconSent = Set<UInt32>()
+    private let firstApp = DispatchSemaphore(value: 0)
+    private var stopped = false
+    private var menuStrip: (width: Int, height: Int, pid: pid_t, title: String)?
+    private var lastMenuScan = Date.distantPast
+    private var pendingIcons: [[UInt8]] = []
+    var iconCaches = 0
+    var iconCacheEntries = 0
+    private var iconSlot = 0
+    /// Windows are sent once the client has reported its work area (as xrdp does), or after a short wait.
+    private var clientReady = false
+
+    static let menuStripID: UInt32 = 0x7FFF_0001
+    static let testWindowID: UInt32 = 0x0000_1000
+
+    /// Optional extras beyond what xrdp sends, switched on with
+    /// `defaults write com.rdpete.server RemoteAppDebug "execresult,sysparams,popup,desktop"` (any subset).
+    let debug = RemoteAppDebug.flags
+
+    init(output: RemoteAppOutput, displayID: CGDirectDisplayID, geometry: SessionGeometry, testMode: Bool) {
+        self.output = output
+        self.displayID = displayID
+        self.geometry = geometry
+        self.testMode = testMode
+    }
+
+    var bundleIDs: [String] { queue.sync { Array(publishers.keys) } }
+
+    /// Blocks until the client's first program is running (or the timeout passes).
+    func waitForFirstApp(timeout: TimeInterval = 15) -> [String] {
+        if firstApp.wait(timeout: .now() + timeout) == .success { firstApp.signal() }
+        return bundleIDs
+    }
+
+    func begin() {
+        output?.sendRail(RAIL.handshake())
+        if debug.contains("sysparams") { for p in RAIL.serverSysparams() { output?.sendRail(p) } }
+        Log.info("RemoteApp: handshake sent\(debug.isEmpty ? "" : " (debug: \(debug.sorted().joined(separator: ",")))")")
+    }
+
+    func displayChanged(_ id: CGDirectDisplayID, geometry g: SessionGeometry) {
+        queue.async {
+            self.displayID = id
+            self.geometry = g
+            for p in self.publishers.values { p.displayChanged(id) }
+            self.known.removeAll()          // resend everything at the new coordinates
+            self.synced = false
+            self.poll()
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            stopped = true
+            timer?.cancel()
+            timer = nil
+            for p in publishers.values { p.stop() }
+            if !known.isEmpty { output?.sendWindowOrders([WindowOrders.desktopNotMonitored()]) }
+        }
+    }
+
+    // MARK: Client messages
+
+    func handle(_ message: [UInt8]) {
+        guard let msg = try? RAIL.parse(message) else { Log.warning("RemoteApp: unreadable rail PDU"); return }
+        switch msg {
+        case .handshake(let build): Log.info("RemoteApp: client handshake (build \(build))")
+        case .handshakeEx(let build, _): Log.info("RemoteApp: client extended handshake (build \(build))")
+        case .sysparam(let param):
+            if param == 0x002F { queue.async { self.clientReady = true } }   // SPI_SETWORKAREA
+        case .clientStatus, .cloak, .other: break
+        case let .exec(program, _, args):
+            exec(program: program, arguments: args)
+        case let .activate(id, enabled):
+            if enabled { DispatchQueue.main.async { self.raise(windowID: id) } }
+        case let .syscommand(id, command):
+            DispatchQueue.main.async { self.sysCommand(id, command) }
+        case let .windowMove(id, l, t, r, b):
+            DispatchQueue.main.async { self.move(windowID: id, left: l, top: t, right: r, bottom: b) }
+        case .sysmenu:
+            break
+        case .getAppID(let id):
+            let app = queue.sync { known[id] != nil ? publishers.keys.first ?? "RDPete" : "RDPete" }
+            output?.sendRail(RAIL.getAppIDResponse(windowID: id, appID: app))
+        }
+    }
+
+    private func exec(program: String, arguments: String) {
+        let name = RAIL.programName(program)
+        guard let config = output?.config else { return }
+        var choice = AppPublisher.choose(clientRequest: name, config: config)
+        if case .desktop = choice {
+            // An empty or Windows-shell request gets the server's published app, if one is set.
+            choice = AppPublisher.bundleID(for: config.publishedApp).map { .app($0) } ?? .refused("no app was requested")
+        }
+        switch choice {
+        case .refused(let why):
+            Log.warning("RemoteApp: refused \"\(name)\": \(why)")
+            let code: RAIL.ExecResult = why.contains("not installed") ? .fileNotFound : .notInAllowList
+            output?.sendRail(RAIL.execResult(code, program: program))
+        case .desktop:
+            break
+        case .app(let id):
+            Log.info("RemoteApp: client asked for \(name) -> \(id)")
+            queue.async { self.launch(bundleID: id, program: program) }
+        }
+    }
+
+    private func launch(bundleID: String, program: String) {
+        if testMode {
+            publishers[bundleID] = AppPublisher(bundleID: bundleID, displayID: displayID, maximize: false)
+            if debug.contains("execresult") { output?.sendRail(RAIL.execResult(.ok, program: program)) }
+            firstApp.signal()
+            startTracking()
+            return
+        }
+        let pub = publishers[bundleID] ?? AppPublisher(bundleID: bundleID, displayID: displayID, maximize: false)
+        pub.exempt = { [weak self] in self?.publishedPIDs() ?? [] }
+        pub.onTerminated = { [weak self] in self?.appQuit(bundleID) }
+        publishers[bundleID] = pub
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = pub.launch()
+            self.queue.async {
+                // xrdp reports only failures; mstsc needs nothing on success.
+                if !ok || self.debug.contains("execresult") { self.output?.sendRail(RAIL.execResult(ok ? .ok : .fail, program: program)) }
+                if ok {
+                    self.output?.railAppsChanged(bundleIDs: Array(self.publishers.keys))
+                    self.startTracking()
+                } else {
+                    self.publishers[bundleID] = nil
+                }
+                self.firstApp.signal()
+            }
+        }
+    }
+
+    private func appQuit(_ bundleID: String) {
+        queue.async {
+            self.publishers[bundleID] = nil
+            self.poll()
+            if self.publishers.isEmpty {
+                Log.info("RemoteApp: the last published app quit")
+                self.output?.railAllAppsQuit()
+            } else {
+                self.output?.railAppsChanged(bundleIDs: Array(self.publishers.keys))
+            }
+        }
+    }
+
+    private func publishedPIDs() -> Set<pid_t> {
+        Set(publishers.values.compactMap { $0.app?.processIdentifier })
+    }
+
+    // MARK: Window tracking
+
+    private func startTracking() {
+        guard timer == nil, !stopped else { return }
+        queue.asyncAfter(deadline: .now() + 2) { self.clientReady = true }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 0.05, repeating: 0.1, leeway: .milliseconds(20))
+        t.setEventHandler { [weak self] in self?.poll() }
+        t.resume()
+        timer = t
+    }
+
+    /// Current windows of the published apps, front to back, in session-display pixels.
+    private func currentWindows() -> [WindowOrders.Window] {
+        if testMode {
+            return publishers.isEmpty ? [] : [WindowOrders.Window(id: RemoteAppSession.testWindowID, title: "Test Window",
+                                                                   x: 100, y: 100, width: 640, height: 480, isPopup: false)]
+        }
+        let pids = publishedPIDs()
+        guard !pids.isEmpty,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return [] }
+        let db = CGDisplayBounds(displayID)
+        let sx = CGFloat(geometry.pixelWidth) / max(1, db.width), sy = CGFloat(geometry.pixelHeight) / max(1, db.height)
+        var out: [WindowOrders.Window] = []
+        var mainByPID: [pid_t: UInt32] = [:]
+        // First pass: normal windows, so popups can name an owner.
+        let entries = list.compactMap { info -> (UInt32, pid_t, Int, CGRect, String)? in
+            guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pids.contains(pid),
+                  let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let bd = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bd),
+                  (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0.01,
+                  rect.width >= 4, rect.height >= 4, rect.intersects(db) else { return nil }
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let title = info[kCGWindowName as String] as? String ?? ""
+            return (id, pid, layer, rect, title)
+        }
+        for e in entries where e.2 == 0 && mainByPID[e.1] == nil { mainByPID[e.1] = e.0 }
+        for (id, pid, layer, rect, title) in entries {
+            let x = Int(((rect.minX - db.minX) * sx).rounded()), y = Int(((rect.minY - db.minY) * sy).rounded())
+            let w = Int((rect.width * sx).rounded()), h = Int((rect.height * sy).rounded())
+            let popup = layer != 0
+            let appName = publishers.values.first { $0.app?.processIdentifier == pid }?.appName ?? ""
+            out.append(WindowOrders.Window(id: id, owner: popup ? (mainByPID[pid] ?? 0) : 0,
+                                           title: title.isEmpty ? appName : title,
+                                           x: x, y: y, width: w, height: h, isPopup: popup))
+        }
+        if debug.contains("popup"), let strip = menuStripWindow(frontPID: list.lazy.compactMap { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value }.first { pids.contains($0) }) {
+            out.insert(strip, at: 0)
+        }
+        return out
+    }
+
+    /// The Mac menu bar, cropped to the frontmost published app's menus, as a slim popup window.
+    private func menuStripWindow(frontPID: pid_t?) -> WindowOrders.Window? {
+        guard let pid = frontPID else { return nil }
+        if Date().timeIntervalSince(lastMenuScan) > 1 || menuStrip?.pid != pid {
+            lastMenuScan = Date()
+            menuStrip = scanMenuBar(pid: pid)
+        }
+        guard let m = menuStrip else { return nil }
+        return WindowOrders.Window(id: RemoteAppSession.menuStripID, title: m.title, x: 0, y: 0, width: m.width, height: m.height, isPopup: true)
+    }
+
+    private func scanMenuBar(pid: pid_t) -> (width: Int, height: Int, pid: pid_t, title: String)? {
+        let ax = AXUIElementCreateApplication(pid)
+        var bar: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(ax, kAXMenuBarAttribute as CFString, &bar) == .success, let barEl = bar else { return nil }
+        var kids: CFTypeRef?
+        AXUIElementCopyAttributeValue(barEl as! AXUIElement, kAXChildrenAttribute as CFString, &kids)
+        let db = CGDisplayBounds(displayID)
+        var maxX: CGFloat = 0, height: CGFloat = 24
+        for item in (kids as? [AXUIElement]) ?? [] {
+            var posV: CFTypeRef?, sizeV: CFTypeRef?
+            AXUIElementCopyAttributeValue(item, kAXPositionAttribute as CFString, &posV)
+            AXUIElementCopyAttributeValue(item, kAXSizeAttribute as CFString, &sizeV)
+            var p = CGPoint.zero, s = CGSize.zero
+            if let posV { AXValueGetValue(posV as! AXValue, .cgPoint, &p) }
+            if let sizeV { AXValueGetValue(sizeV as! AXValue, .cgSize, &s) }
+            // Menu bar items are reported on the main display; offsets apply to the session display too.
+            maxX = max(maxX, p.x + s.width - CGDisplayBounds(CGMainDisplayID()).minX)
+            height = max(height, s.height)
+        }
+        guard maxX > 0 else { return nil }
+        let sx = CGFloat(geometry.pixelWidth) / max(1, db.width)
+        let name = publishers.values.first { $0.app?.processIdentifier == pid }?.appName ?? "Menus"
+        return (Int(((maxX + 8) * sx).rounded()), Int((height * sx).rounded()), pid, "\(name) menus")
+    }
+
+    private func poll() {
+        guard !stopped, output != nil, clientReady else { return }
+        if !pendingIcons.isEmpty {
+            let icons = pendingIcons
+            pendingIcons = []
+            Log.info("RemoteApp: sending \(icons.count / 2) window icon(s)")
+            output?.sendWindowOrders(icons)
+        }
+        let windows = currentWindows()
+        var orders: [[UInt8]] = []
+        if debug.contains("desktop") && !synced && !windows.isEmpty { orders.append(WindowOrders.desktop(arcBegan: true)) }
+        let ids = Set(windows.map(\.id))
+        for (id, _) in known where !ids.contains(id) {
+            orders.append(WindowOrders.deleteWindow(id))
+            known[id] = nil
+            iconSent.remove(id)
+        }
+        for w in windows {
+            if let old = known[w.id] {
+                if old != w { orders.append(WindowOrders.window(w, isNew: false)) }
+            } else {
+                orders.append(WindowOrders.window(w, isNew: true))
+                if !w.isPopup, !iconSent.contains(w.id), iconCaches > 0, iconCacheEntries > 0, let icon = iconOrders(for: w.id) {
+                    pendingIcons += icon          // sent in their own batch on the next tick
+                    iconSent.insert(w.id)
+                }
+            }
+            known[w.id] = w
+        }
+        let z = windows.map(\.id)
+        let active = windows.first { !$0.isPopup }?.id ?? 0
+        // No monitored-desktop orders for now: xrdp works with mstsc without them.
+        if !synced && !windows.isEmpty {
+            if debug.contains("desktop") { orders.append(WindowOrders.desktop(arcCompleted: true, active: active, zOrder: z)) }
+            synced = true
+            Log.info("RemoteApp: \(windows.count) window(s) synced to the client")
+        }
+        lastZ = z
+        lastActive = active
+        guard !orders.isEmpty else { return }
+        if Log.minimumLevel <= .debug, let first = orders.first(where: { $0.count > 20 }) {
+            Log.debug("RemoteApp: \(orders.count) window order(s); first: \(first.prefix(96).map { String(format: "%02x", $0) }.joined())")
+        }
+        output?.sendWindowOrders(orders)
+        output?.railWindowsChanged(windows.map { EGFXGraphics.RailWindow(id: $0.id, x: $0.x, y: $0.y, width: $0.width, height: $0.height) })
+    }
+
+    private func iconOrders(for windowID: UInt32) -> [[UInt8]]? {
+        let image: NSImage
+        if testMode {
+            image = NSImage(size: NSSize(width: 32, height: 32))
+        } else {
+            guard let pid = publishedPIDs().first, let app = NSRunningApplication(processIdentifier: pid), let icon = app.icon else { return nil }
+            image = icon
+        }
+        var orders: [[UInt8]] = []
+        for (size, big) in [(16, false), (32, true)] {
+            var px = [UInt8](repeating: 0, count: size * size * 4)
+            let ok = px.withUnsafeMutableBytes { buf -> Bool in
+                guard let ctx = CGContext(data: buf.baseAddress, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                      let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: size, height: size))
+                return true
+            }
+            if ok || testMode {
+                let entry = UInt16(iconSlot % max(1, iconCacheEntries))
+                iconSlot += 1
+                orders.append(WindowOrders.windowIcon(windowID, big: big, cacheEntry: entry, width: size, height: size, bgra: px))
+            }
+        }
+        return orders
+    }
+
+    // MARK: Window commands (main thread)
+
+    private func axWindow(_ id: UInt32) -> (AXUIElement, NSRunningApplication)? {
+        for pid in queue.sync(execute: { publishedPIDs() }) {
+            let ax = AXUIElementCreateApplication(pid)
+            var v: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &v) == .success,
+                  let windows = v as? [AXUIElement] else { continue }
+            for w in windows {
+                var wid: CGWindowID = 0
+                if _AXUIElementGetWindow(w, &wid) == .success, wid == id, let app = NSRunningApplication(processIdentifier: pid) {
+                    return (w, app)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func raise(windowID: UInt32) {
+        guard let (w, app) = axWindow(windowID) else { return }
+        AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+        app.activate()
+    }
+
+    private func pressButton(_ w: AXUIElement, _ attribute: String) {
+        var b: CFTypeRef?
+        if AXUIElementCopyAttributeValue(w, attribute as CFString, &b) == .success, let button = b {
+            AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+        }
+    }
+
+    private func sysCommand(_ id: UInt32, _ cmd: UInt16) {
+        guard let (w, app) = axWindow(id) else { return }
+        switch cmd {
+        case RAIL.scClose: pressButton(w, kAXCloseButtonAttribute as String)
+        case RAIL.scMinimize: AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        case RAIL.scMaximize: pressButton(w, kAXZoomButtonAttribute as String)
+        case RAIL.scRestore:
+            AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            app.activate()
+        default: break
+        }
+    }
+
+    private func move(windowID: UInt32, left: Int, top: Int, right: Int, bottom: Int) {
+        guard let (w, _) = axWindow(windowID) else { return }
+        let db = CGDisplayBounds(displayID)
+        let sx = db.width / CGFloat(max(1, geometry.pixelWidth)), sy = db.height / CGFloat(max(1, geometry.pixelHeight))
+        var origin = CGPoint(x: db.minX + CGFloat(left) * sx, y: db.minY + CGFloat(top) * sy)
+        var size = CGSize(width: CGFloat(right - left) * sx, height: CGFloat(bottom - top) * sy)
+        if let p = AXValueCreate(.cgPoint, &origin) { AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, p) }
+        if let s = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, s) }
+    }
+}
+
+/// Diagnostic switches for RemoteApp, read from the app's preferences at the start of each session.
+enum RemoteAppDebug {
+    static var flags: Set<String> {
+        let v = CFPreferencesCopyAppValue("RemoteAppDebug" as CFString, "com.rdpete.server" as CFString) as? String ?? ""
+        return Set(v.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    }
+}
