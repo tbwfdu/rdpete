@@ -92,7 +92,35 @@ remoteapplicationname:s:Calculator
 disableremoteappcapscheck:i:1
 ```
 
-`remoteapplicationprogram` takes an app name or bundle ID (the `||` prefix is optional). Quitting the last app ends the session. One monitor is used: windows live on the client's primary monitor.
+`remoteapplicationprogram` takes an app name or bundle ID (the `||` prefix is optional). Closing the app's last window, or quitting it, ends the session. Dragging a title bar or a window edge is handed to the client (local move and resize), so windows follow the mouse smoothly. One monitor is used: windows live on the client's primary monitor.
+
+### Signing the .rdp file
+
+mstsc warns "Unknown remote connection" every time an unsigned .rdp file is opened. To stop it, sign the file with a certificate the PC trusts. On the Windows PC, in an Administrator PowerShell, create the certificate once and trust it:
+
+```
+$cert = New-SelfSignedCertificate -Subject "CN=RDPete Publisher" -CertStoreLocation Cert:\CurrentUser\My -KeyUsage DigitalSignature -NotAfter (Get-Date).AddYears(10) -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.1,1.3.6.1.5.5.7.3.3")
+```
+
+```
+$root = New-Object System.Security.Cryptography.X509Certificates.X509Store "Root","LocalMachine"; $root.Open("ReadWrite"); $root.Add($cert); $root.Close()
+```
+
+```
+New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" -Force | Out-Null
+```
+
+```
+Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" -Name TrustedCertThumbprints -Value $cert.Thumbprint
+```
+
+Then sign each .rdp file with `scripts/sign-rdp.ps1` (copy it to the PC). It works where `rdpsign.exe` fails with 0x80092004, and needs signing again after any edit to the file:
+
+```
+powershell -ExecutionPolicy Bypass -File C:\Temp\sign-rdp.ps1 -Path C:\Temp\Safari.rdp
+```
+
+Trusting the certificate means the PC accepts any .rdp file signed with its key; the key never leaves that PC's certificate store.
 
 ## Command line
 
