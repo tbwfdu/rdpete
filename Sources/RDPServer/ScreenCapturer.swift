@@ -274,9 +274,32 @@ enum LockedPlaceholder {
 /// RemoteApp: the frame shown while the app's last window closes. The frozen frame is blurred and
 /// dimmed, and each window gets "<app> is closing" with a spinner that advances one spoke per frame.
 enum ClosingOverlay {
-    /// The frame blurred and dimmed, as BGRA. A quarter-size copy is blurred (three box passes, close
-    /// to a Gaussian) and scaled back up: quick on the CPU, and it looks the same once blurred.
-    static func blurredBase(_ pb: CVPixelBuffer) -> CVPixelBuffer? {
+    /// Blurs and dims `buffer` in place, at quarter size (three box passes, close to a Gaussian).
+    private static func blur(_ buffer: inout vImage_Buffer) -> Bool {
+        let sw = max(2, Int(buffer.width) / 4), sh = max(2, Int(buffer.height) / 4)
+        guard let a = malloc(sw * sh * 4), let b = malloc(sw * sh * 4) else { return false }
+        defer { free(a); free(b) }
+        var small = vImage_Buffer(data: a, height: vImagePixelCount(sh), width: vImagePixelCount(sw), rowBytes: sw * 4)
+        var tmp = vImage_Buffer(data: b, height: vImagePixelCount(sh), width: vImagePixelCount(sw), rowBytes: sw * 4)
+        guard vImageScale_ARGB8888(&buffer, &small, nil, 0) == kvImageNoError else { return false }
+        let k = UInt32(min(15, (min(sw, sh) / 2) | 1))
+        for _ in 0..<3 {
+            guard vImageBoxConvolve_ARGB8888(&small, &tmp, nil, 0, 0, k, k, nil, vImage_Flags(kvImageEdgeExtend)) == kvImageNoError,
+                  vImageCopyBuffer(&tmp, &small, 4, 0) == kvImageNoError else { return false }
+        }
+        // Dim the colour channels (BGRA: byte 3 is alpha) so white text stands out.
+        let px = a.assumingMemoryBound(to: UInt8.self)
+        for i in 0..<(sw * sh) {
+            px[i * 4] = UInt8(Int(px[i * 4]) * 3 / 4)
+            px[i * 4 + 1] = UInt8(Int(px[i * 4 + 1]) * 3 / 4)
+            px[i * 4 + 2] = UInt8(Int(px[i * 4 + 2]) * 3 / 4)
+            px[i * 4 + 3] = 255
+        }
+        return vImageScale_ARGB8888(&small, &buffer, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
+    }
+
+    /// The frame as BGRA with each of `windows` blurred and dimmed within its own bounds.
+    static func blurredBase(_ pb: CVPixelBuffer, windows: [EGFXGraphics.RailWindow]) -> CVPixelBuffer? {
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         guard w >= 8, h >= 8, let full = makeBuffer(width: w, height: h) else { return nil }
         CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -306,25 +329,15 @@ enum ClosingOverlay {
         default:
             return nil
         }
-        let sw = max(2, w / 4), sh = max(2, h / 4)
-        guard let a = malloc(sw * sh * 4), let b = malloc(sw * sh * 4) else { return nil }
-        defer { free(a); free(b) }
-        var small = vImage_Buffer(data: a, height: vImagePixelCount(sh), width: vImagePixelCount(sw), rowBytes: sw * 4)
-        var tmp = vImage_Buffer(data: b, height: vImagePixelCount(sh), width: vImagePixelCount(sw), rowBytes: sw * 4)
-        guard vImageScale_ARGB8888(&dst, &small, nil, 0) == kvImageNoError else { return nil }
-        for _ in 0..<3 {
-            guard vImageBoxConvolve_ARGB8888(&small, &tmp, nil, 0, 0, 15, 15, nil, vImage_Flags(kvImageEdgeExtend)) == kvImageNoError,
-                  vImageCopyBuffer(&tmp, &small, 4, 0) == kvImageNoError else { return nil }
+        // Blur each app window on its own, so nothing outside its bounds bleeds in.
+        for win in windows {
+            let x0 = max(0, win.x), y0 = max(0, win.y)
+            let x1 = min(w, win.x + win.width), y1 = min(h, win.y + win.height)
+            guard x1 - x0 >= 8, y1 - y0 >= 8 else { continue }
+            var region = vImage_Buffer(data: dst.data + y0 * dst.rowBytes + x0 * 4, height: vImagePixelCount(y1 - y0),
+                                       width: vImagePixelCount(x1 - x0), rowBytes: dst.rowBytes)
+            guard blur(&region) else { return nil }
         }
-        // Dim the colour channels (BGRA: byte 3 is alpha) so white text stands out.
-        let px = a.assumingMemoryBound(to: UInt8.self)
-        for i in 0..<(sw * sh) {
-            px[i * 4] = UInt8(Int(px[i * 4]) * 3 / 4)
-            px[i * 4 + 1] = UInt8(Int(px[i * 4 + 1]) * 3 / 4)
-            px[i * 4 + 2] = UInt8(Int(px[i * 4 + 2]) * 3 / 4)
-            px[i * 4 + 3] = 255
-        }
-        guard vImageScale_ARGB8888(&small, &dst, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError else { return nil }
         return full
     }
 

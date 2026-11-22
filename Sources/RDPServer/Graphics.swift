@@ -54,7 +54,11 @@ final class EGFXGraphics {
 
     // RemoteApp: the desktop surface stays off-screen; each window has its own surface,
     // filled by client-side copies from the desktop surface.
-    struct RailWindow: Equatable { var id: UInt32; var x: Int; var y: Int; var width: Int; var height: Int }
+    struct RailWindow: Equatable {
+        var id: UInt32; var x: Int; var y: Int; var width: Int; var height: Int
+        /// Menus and the menu-bar strip: left untouched by the closing overlay.
+        var isPopup = false
+    }
     let railMode: Bool
     private var railWindows: [RailWindow] = []
     private var windowSurfaces: [UInt32: (surface: UInt16, width: Int, height: Int)] = [:]
@@ -83,7 +87,8 @@ final class EGFXGraphics {
         railFrozen = false                    // overlay frames are copied into the window surfaces
         let windows = railWindows, g = geometry, gen = pacing.generation
         lock.unlock()
-        guard let blurred = ClosingOverlay.blurredBase(base) else { return }
+        let appWindows = windows.filter { !$0.isPopup }
+        guard let blurred = ClosingOverlay.blurredBase(base, windows: appWindows) else { return }
         var step = 0
         let t = DispatchSource.makeTimerSource(queue: control)
         t.schedule(deadline: .now(), repeating: 0.08)
@@ -91,7 +96,7 @@ final class EGFXGraphics {
             guard let self else { return }
             self.lock.lock(); let live = self.phase == .running && self.pacing.overlay; self.lock.unlock()
             guard live, let pb = ClosingOverlay.render(base: blurred, width: g.pixelWidth, height: g.pixelHeight,
-                                                       windows: windows, title: title, step: step) else { return }
+                                                       windows: appWindows, title: title, step: step) else { return }
             step += 1
             self.captured(pb, CMTime(value: CMTimeValue(Date().timeIntervalSince1970 * 600), timescale: 600), gen, placeholder: true)
         }
@@ -482,8 +487,10 @@ final class EGFXGraphics {
     /// SurfaceToSurface copies from the desktop surface into each window surface. Hold `sendLock`.
     private func windowCopies(from desktop: UInt16, geometry g: SessionGeometry) -> [[UInt8]] {
         guard railMode else { return [] }
-        lock.lock(); let windows = railWindows, frozen = railFrozen; lock.unlock()
+        lock.lock(); var windows = railWindows; let frozen = railFrozen, overlay = pacing.overlay; lock.unlock()
         guard !frozen else { return [] }
+        // The closing overlay only repaints app windows; popups keep their last image.
+        if overlay { windows = windows.filter { !$0.isPopup } }
         var out: [[UInt8]] = []
         for w in windows {
             guard let ws = windowSurfaces[w.id] else { continue }

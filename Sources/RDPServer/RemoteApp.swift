@@ -397,7 +397,7 @@ final class RemoteAppSession {
             Log.debug("RemoteApp: \(orders.count) window order(s); first: \(first.prefix(96).map { String(format: "%02x", $0) }.joined())")
         }
         output?.sendWindowOrders(orders)
-        output?.railWindowsChanged(shown.map { EGFXGraphics.RailWindow(id: $0.id, x: $0.x, y: $0.y, width: $0.width, height: $0.height) })
+        output?.railWindowsChanged(shown.map { EGFXGraphics.RailWindow(id: $0.id, x: $0.x, y: $0.y, width: $0.width, height: $0.height, isPopup: $0.isPopup) })
     }
 
     private func iconOrders(for windowID: UInt32) -> [[UInt8]]? {

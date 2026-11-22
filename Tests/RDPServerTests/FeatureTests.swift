@@ -49,7 +49,7 @@ final class FeatureTests: XCTestCase {
         memset(CVPixelBufferGetBaseAddressOfPlane(frame, 0), 200, CVPixelBufferGetBytesPerRowOfPlane(frame, 0) * 48)
         memset(CVPixelBufferGetBaseAddressOfPlane(frame, 1), 128, CVPixelBufferGetBytesPerRowOfPlane(frame, 1) * 24)
         CVPixelBufferUnlockBaseAddress(frame, [])
-        let out = try XCTUnwrap(ClosingOverlay.blurredBase(frame))
+        let out = try XCTUnwrap(ClosingOverlay.blurredBase(frame, windows: [EGFXGraphics.RailWindow(id: 1, x: 0, y: 0, width: 64, height: 48)]))
         XCTAssertEqual(CVPixelBufferGetPixelFormatType(out), kCVPixelFormatType_32BGRA)
         CVPixelBufferLockBaseAddress(out, .readOnly)
         let p = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to: UInt8.self) + 24 * CVPixelBufferGetBytesPerRow(out) + 32 * 4
@@ -63,8 +63,8 @@ final class FeatureTests: XCTestCase {
         // A striped "app window" on a dark desktop, blurred with the closing message on top.
         let w = 1600, h = 1000
         let base = try XCTUnwrap(LockedPlaceholder.render(width: w, height: h, title: "Safari", detail: "Start Page"))
-        let blurred = try XCTUnwrap(ClosingOverlay.blurredBase(base))
         let win = EGFXGraphics.RailWindow(id: 1, x: 200, y: 120, width: 1100, height: 700)
+        let blurred = try XCTUnwrap(ClosingOverlay.blurredBase(base, windows: [win]))
         let pb = try XCTUnwrap(ClosingOverlay.render(base: blurred, width: w, height: h, windows: [win], title: "Safari is closing\u{2026}", step: 3))
         XCTAssertEqual(CVPixelBufferGetWidth(pb), w)
         if let dir = ProcessInfo.processInfo.environment["RDPETE_TEST_OUTPUT"] {
