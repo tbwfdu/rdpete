@@ -88,7 +88,9 @@ public final class Transport {
 
     /// Drives SSLHandshake, waiting for socket readability whenever it would block.
     private func handshake(_ ctx: SSLContext, allow: [OSStatus]) throws {
-        let deadline = Date().addingTimeInterval(20)
+        // Long enough for a person to answer a client's certificate prompt: Windows App on
+        // macOS holds the handshake open while its "verify certificate" dialog is showing.
+        let deadline = Date().addingTimeInterval(90)
         while true {
             let st = SSLHandshake(ctx)
             if st == noErr { return }

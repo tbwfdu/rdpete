@@ -88,8 +88,9 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
     // MARK: Lifecycle
 
     func run() {
-        // Unauthenticated connections get a bounded time to finish the handshake.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { [weak self] in
+        // Unauthenticated connections get a bounded time to finish the handshake, long enough
+        // for the user to answer the client's certificate and credential prompts.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 120) { [weak self] in
             guard let self, !self.activatedOnce, !self.transport.isClosed else { return }
             Log.warning("\(self.info.clientAddress): handshake timed out")
             self.transport.shutdown()
