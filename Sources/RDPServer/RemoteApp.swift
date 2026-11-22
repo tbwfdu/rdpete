@@ -52,7 +52,7 @@ final class RemoteAppSession {
     static let testWindowID: UInt32 = 0x0000_1000
 
     /// Optional extras beyond what xrdp sends, switched on with
-    /// `defaults write com.rdpete.server RemoteAppDebug "execresult,sysparams,popup,desktop"` (any subset).
+    /// `defaults write com.rdpete.server RemoteAppDebug "execresult,sysparams,no-popup,desktop"` (any subset).
     let debug = RemoteAppDebug.flags
 
     init(output: RemoteAppOutput, displayID: CGDirectDisplayID, geometry: SessionGeometry, testMode: Bool) {
@@ -243,7 +243,7 @@ final class RemoteAppSession {
                                            title: title.isEmpty ? appName : title,
                                            x: x, y: y, width: w, height: h, isPopup: popup))
         }
-        if debug.contains("popup"), let strip = menuStripWindow(frontPID: list.lazy.compactMap { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value }.first { pids.contains($0) }) {
+        if !debug.contains("no-popup"), let strip = menuStripWindow(frontPID: list.lazy.compactMap { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value }.first { pids.contains($0) }) {
             out.insert(strip, at: 0)
         }
         return out
@@ -304,10 +304,11 @@ final class RemoteAppSession {
         }
         // Closing the last window ends the session, as closing a Windows RemoteApp does
         // (otherwise mstsc falls back to its "Starting your app" dialog).
-        if synced && windows.isEmpty && !publishers.isEmpty && !testMode {
+        if synced && windows.allSatisfy(\.isPopup) && !publishers.isEmpty && !testMode {
             emptyPolls += 1
             if emptyPolls == 15 {
                 Log.info("RemoteApp: the app's last window closed; ending the session")
+                if !known.isEmpty { output?.sendWindowOrders(known.keys.map { WindowOrders.deleteWindow($0) }); known.removeAll() }
                 output?.railAllAppsQuit()
                 return
             }
