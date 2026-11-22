@@ -31,6 +31,10 @@ final class RemoteAppSession {
     private var synced = false
     /// Consecutive polls with no windows at all after the app had some: the user closed the last one.
     private var emptyPolls = 0
+    /// Windows the client asked to minimize, until they leave the screen.
+    private var minimizing = Set<UInt32>()
+    /// Last on-screen geometry seen for each window, to tell when an animation has settled.
+    private var lastRaw: [UInt32: WindowOrders.Window] = [:]
     private var timer: DispatchSourceTimer?
     private var iconSent = Set<UInt32>()
     private let firstApp = DispatchSemaphore(value: 0)
@@ -106,8 +110,14 @@ final class RemoteAppSession {
         case let .exec(program, _, args):
             exec(program: program, arguments: args)
         case let .activate(id, enabled):
-            if enabled { DispatchQueue.main.async { self.raise(windowID: id) } }
+            if enabled {
+                queue.async { self.minimizing.remove(id) }
+                DispatchQueue.main.async { self.raise(windowID: id) }
+            }
         case let .syscommand(id, command):
+            queue.async {
+                if command == RAIL.scMinimize { self.minimizing.insert(id) } else { self.minimizing.remove(id) }
+            }
             DispatchQueue.main.async { self.sysCommand(id, command) }
         case let .windowMove(id, l, t, r, b):
             DispatchQueue.main.async { self.move(windowID: id, left: l, top: t, right: r, bottom: b) }
@@ -312,6 +322,27 @@ final class RemoteAppSession {
             known[id] = nil
             iconSent.remove(id)
         }
+        // The Mac animates minimize and restore by resizing the window over several frames; the
+        // client animates on its own (as with a Windows server), so hide those frames from it.
+        let pids = publishedPIDs()
+        windows = windows.map { w in
+            guard !w.isPopup, !w.minimized, let old = known[w.id] else { return w }
+            let prev = lastRaw[w.id]
+            lastRaw[w.id] = w
+            let sizeChanged = old.width != w.width || old.height != w.height
+            if !old.minimized {
+                // Minimizing: report it at once and ignore the shrinking frames.
+                if minimizing.contains(w.id) || (sizeChanged && axIsMinimized(w.id, pids: pids)) {
+                    var m = old; m.minimized = true; return m
+                }
+                return w
+            }
+            // Restoring: stay minimized on the client until the window has stopped moving.
+            let settled = prev.map { $0.x == w.x && $0.y == w.y && $0.width == w.width && $0.height == w.height } ?? false
+            if !settled || minimizing.contains(w.id) || axIsMinimized(w.id, pids: pids) { return old }
+            return w
+        }
+        for id in Array(lastRaw.keys) where !onScreen.contains(id) { lastRaw[id] = nil; minimizing.remove(id) }
         for w in windows {
             if let old = known[w.id] {
                 if old != w { orders.append(WindowOrders.window(w, isNew: false)) }
@@ -387,6 +418,23 @@ final class RemoteAppSession {
             }
         }
         return nil
+    }
+
+    /// Whether the Mac considers a window minimized (true from the start of the minimize animation).
+    /// Runs on `queue`, so it takes the PIDs rather than reading `publishers`.
+    private func axIsMinimized(_ id: UInt32, pids: Set<pid_t>) -> Bool {
+        for pid in pids {
+            var v: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &v) == .success,
+                  let windows = v as? [AXUIElement] else { continue }
+            for w in windows {
+                var wid: CGWindowID = 0
+                guard _AXUIElementGetWindow(w, &wid) == .success, wid == id else { continue }
+                var m: CFTypeRef?
+                return AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute as CFString, &m) == .success && (m as? Bool) == true
+            }
+        }
+        return false
     }
 
     /// Window server IDs that still exist, on screen or not.
