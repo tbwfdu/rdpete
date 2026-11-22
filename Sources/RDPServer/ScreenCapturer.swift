@@ -4,6 +4,7 @@ import CoreMedia
 import CoreVideo
 import CoreText
 import AppKit
+import Accelerate
 
 /// Frames and audio for the session.
 protocol FrameSource: AnyObject {
@@ -266,6 +267,114 @@ enum LockedPlaceholder {
         ctx.fill(CGRect(x: CGFloat(width) / 2 - s * 0.8, y: mid + 70 * scale, width: s * 1.6, height: s * 1.2))
         line(title, size: 34, y: mid + 10 * scale, alpha: 0.95)
         line(detail, size: 18, y: mid - 30 * scale, alpha: 0.7)
+        return pb
+    }
+}
+
+/// RemoteApp: the frame shown while the app's last window closes. The frozen frame is blurred and
+/// dimmed, and each window gets "<app> is closing" with a spinner that advances one spoke per frame.
+enum ClosingOverlay {
+    /// The frame blurred and dimmed, as BGRA. A quarter-size copy is blurred (three box passes, close
+    /// to a Gaussian) and scaled back up: quick on the CPU, and it looks the same once blurred.
+    static func blurredBase(_ pb: CVPixelBuffer) -> CVPixelBuffer? {
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+        guard w >= 8, h >= 8, let full = makeBuffer(width: w, height: h) else { return nil }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        CVPixelBufferLockBaseAddress(full, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly); CVPixelBufferUnlockBaseAddress(full, []) }
+        var dst = vImage_Buffer(data: CVPixelBufferGetBaseAddress(full), height: vImagePixelCount(h), width: vImagePixelCount(w),
+                                rowBytes: CVPixelBufferGetBytesPerRow(full))
+        switch CVPixelBufferGetPixelFormatType(pb) {
+        case kCVPixelFormatType_32BGRA:
+            var src = vImage_Buffer(data: CVPixelBufferGetBaseAddress(pb), height: vImagePixelCount(h), width: vImagePixelCount(w),
+                                    rowBytes: CVPixelBufferGetBytesPerRow(pb))
+            guard vImageCopyBuffer(&src, &dst, 4, 0) == kvImageNoError else { return nil }
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+            let fullRange = CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            var range = fullRange
+                ? vImage_YpCbCrPixelRange(Yp_bias: 0, CbCr_bias: 128, YpRangeMax: 255, CbCrRangeMax: 255, YpMax: 255, YpMin: 0, CbCrMax: 255, CbCrMin: 0)
+                : vImage_YpCbCrPixelRange(Yp_bias: 16, CbCr_bias: 128, YpRangeMax: 235, CbCrRangeMax: 240, YpMax: 235, YpMin: 16, CbCrMax: 240, CbCrMin: 16)
+            var info = vImage_YpCbCrToARGB()
+            guard vImageConvert_YpCbCrToARGB_GenerateConversion(kvImage_YpCbCrToARGBMatrix_ITU_R_709_2, &range, &info,
+                                                                  kvImage420Yp8_CbCr8, kvImageARGB8888, 0) == kvImageNoError else { return nil }
+            var yp = vImage_Buffer(data: CVPixelBufferGetBaseAddressOfPlane(pb, 0), height: vImagePixelCount(h), width: vImagePixelCount(w),
+                                   rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pb, 0))
+            var cbcr = vImage_Buffer(data: CVPixelBufferGetBaseAddressOfPlane(pb, 1), height: vImagePixelCount(h / 2), width: vImagePixelCount(w / 2),
+                                     rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pb, 1))
+            let toBGRA: [UInt8] = [3, 2, 1, 0]
+            guard vImageConvert_420Yp8_CbCr8ToARGB8888(&yp, &cbcr, &dst, &info, toBGRA, 255, 0) == kvImageNoError else { return nil }
+        default:
+            return nil
+        }
+        let sw = max(2, w / 4), sh = max(2, h / 4)
+        guard let a = malloc(sw * sh * 4), let b = malloc(sw * sh * 4) else { return nil }
+        defer { free(a); free(b) }
+        var small = vImage_Buffer(data: a, height: vImagePixelCount(sh), width: vImagePixelCount(sw), rowBytes: sw * 4)
+        var tmp = vImage_Buffer(data: b, height: vImagePixelCount(sh), width: vImagePixelCount(sw), rowBytes: sw * 4)
+        guard vImageScale_ARGB8888(&dst, &small, nil, 0) == kvImageNoError else { return nil }
+        for _ in 0..<3 {
+            guard vImageBoxConvolve_ARGB8888(&small, &tmp, nil, 0, 0, 15, 15, nil, vImage_Flags(kvImageEdgeExtend)) == kvImageNoError,
+                  vImageCopyBuffer(&tmp, &small, 4, 0) == kvImageNoError else { return nil }
+        }
+        // Dim the colour channels (BGRA: byte 3 is alpha) so white text stands out.
+        let px = a.assumingMemoryBound(to: UInt8.self)
+        for i in 0..<(sw * sh) {
+            px[i * 4] = UInt8(Int(px[i * 4]) * 3 / 4)
+            px[i * 4 + 1] = UInt8(Int(px[i * 4 + 1]) * 3 / 4)
+            px[i * 4 + 2] = UInt8(Int(px[i * 4 + 2]) * 3 / 4)
+            px[i * 4 + 3] = 255
+        }
+        guard vImageScale_ARGB8888(&small, &dst, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError else { return nil }
+        return full
+    }
+
+    private static func makeBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        var out: CVPixelBuffer?
+        let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
+        guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &out) == kCVReturnSuccess else { return nil }
+        return out
+    }
+
+    static func render(base: CVPixelBuffer, width: Int, height: Int, windows: [EGFXGraphics.RailWindow], title: String, step: Int) -> CVPixelBuffer? {
+        guard CVPixelBufferGetWidth(base) == width, CVPixelBufferGetHeight(base) == height,
+              let pb = makeBuffer(width: width, height: height) else { return nil }
+        CVPixelBufferLockBaseAddress(base, .readOnly)
+        CVPixelBufferLockBaseAddress(pb, [])
+        let srcRow = CVPixelBufferGetBytesPerRow(base), dstRow = CVPixelBufferGetBytesPerRow(pb)
+        if let s = CVPixelBufferGetBaseAddress(base), let d = CVPixelBufferGetBaseAddress(pb) {
+            for y in 0..<height { memcpy(d + y * dstRow, s + y * srcRow, min(srcRow, dstRow)) }
+        }
+        CVPixelBufferUnlockBaseAddress(base, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        let scale = max(1, CGFloat(height) / 900)
+        let font = CTFontCreateUIFontForLanguage(.system, 22 * scale, nil)!
+        let text = CTLineCreateWithAttributedString(NSAttributedString(string: title, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 0.95),
+        ]))
+        let textWidth = CGFloat(CTLineGetTypographicBounds(text, nil, nil, nil))
+        for w in windows where w.height >= Int(120 * scale) && w.width >= Int(textWidth) + 40 {
+            // CoreGraphics is bottom-up; window rects are top-down.
+            let cx = CGFloat(w.x) + CGFloat(w.width) / 2
+            let cy = CGFloat(height) - (CGFloat(w.y) + CGFloat(w.height) / 2)
+            let spokes = 12
+            for i in 0..<spokes {
+                let angle = -CGFloat(i) * 2 * .pi / CGFloat(spokes) + .pi / 2
+                let age = (i - step % spokes + spokes) % spokes
+                ctx.setStrokeColor(CGColor(gray: 1, alpha: 1 - CGFloat(age) / CGFloat(spokes) * 0.85))
+                ctx.setLineWidth(3.5 * scale)
+                ctx.setLineCap(.round)
+                let c = CGPoint(x: cx, y: cy + 28 * scale)
+                ctx.move(to: CGPoint(x: c.x + cos(angle) * 9 * scale, y: c.y + sin(angle) * 9 * scale))
+                ctx.addLine(to: CGPoint(x: c.x + cos(angle) * 18 * scale, y: c.y + sin(angle) * 18 * scale))
+                ctx.strokePath()
+            }
+            ctx.textPosition = CGPoint(x: cx - textWidth / 2, y: cy - 22 * scale)
+            CTLineDraw(text, ctx)
+        }
         return pb
     }
 }

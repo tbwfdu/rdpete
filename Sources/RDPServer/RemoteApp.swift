@@ -13,6 +13,8 @@ protocol RemoteAppOutput: AnyObject {
     func railAllAppsQuit()
     /// Keep the client's window images as they are (a window is closing) or resume updating them.
     func railFreezeContent(_ frozen: Bool)
+    /// Show the frozen window images blurred, with "<title>" and a spinner, until the session ends.
+    func railShowClosing(title: String)
 }
 
 /// Maps a window's AXUIElement to its CGWindowID (private but long-standing HIServices call).
@@ -36,6 +38,8 @@ final class RemoteAppSession {
     /// Content is frozen because the last window looks like it is closing (see `freezeForClose`).
     private var frozenForClose = false
     private var frozenAt = Date.distantPast
+    /// Name of the last app that quit, for the closing overlay.
+    private var lastAppName = ""
     /// Windows the client asked to minimize, until they leave the screen.
     private var minimizing = Set<UInt32>()
     /// Last on-screen geometry seen for each window, to tell when an animation has settled.
@@ -191,12 +195,15 @@ final class RemoteAppSession {
 
     private func appQuit(_ bundleID: String) {
         queue.async {
+            if let name = self.publishers[bundleID]?.appName { self.lastAppName = name }
             self.publishers[bundleID] = nil
             // The last app quitting ends the session without removing its windows first (see poll).
             if !self.publishers.isEmpty { self.poll() }
             if self.publishers.isEmpty {
                 Log.info("RemoteApp: the last published app quit")
-                self.output?.railAllAppsQuit()
+                if !self.frozenForClose { self.frozenForClose = true; self.output?.railFreezeContent(true) }
+                self.output?.railShowClosing(title: self.closingTitle)
+                self.queue.asyncAfter(deadline: .now() + 0.8) { self.output?.railAllAppsQuit() }
             } else {
                 self.output?.railAppsChanged(bundleIDs: Array(self.publishers.keys))
             }
@@ -320,7 +327,8 @@ final class RemoteAppSession {
         if synced && windows.allSatisfy(\.isPopup) && !testMode {
             if !frozenForClose { frozenForClose = true; frozenAt = Date(); output?.railFreezeContent(true) }
             emptyPolls += 1
-            if emptyPolls == 5 {
+            if emptyPolls == 1 { output?.railShowClosing(title: closingTitle) }
+            if emptyPolls == 9 {
                 Log.info("RemoteApp: the app's last window closed; ending the session")
                 output?.railAllAppsQuit()
             }
@@ -608,6 +616,12 @@ final class RemoteAppSession {
             e = p as! AXUIElement
         }
         return false
+    }
+
+    /// "Safari is closing…" for the overlay shown while the session ends.
+    private var closingTitle: String {
+        let name = publishers.values.first?.appName ?? lastAppName
+        return "\(name.isEmpty ? "The app" : name) is closing\u{2026}"
     }
 
     /// Freezes window content when the last app window is about to close, so the client keeps

@@ -750,6 +750,11 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
         l?.setSuppressed(frozen)
     }
 
+    func railShowClosing(title: String) {
+        stateLock.lock(); let e = egfx; stateLock.unlock()
+        e?.showClosing(title: title)
+    }
+
     func railAllAppsQuit() {
         terminate(errorInfo: ShareControl.errinfoLogoffByUser, wait: false)
     }

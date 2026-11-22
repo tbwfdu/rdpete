@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import RDPServer
 
 final class FeatureTests: XCTestCase {
@@ -36,5 +37,44 @@ final class FeatureTests: XCTestCase {
         let pb = LockedPlaceholder.render(width: 1280, height: 800, title: "This Mac is locked", detail: "x")
         XCTAssertNotNil(pb)
         XCTAssertEqual(pb.map { CVPixelBufferGetWidth($0) }, 1280)
+    }
+
+    func testClosingOverlayBlursVideoFrames() throws {
+        // The H.264 path captures full-range 4:2:0; a flat grey frame must come out as dimmed grey.
+        var pb: CVPixelBuffer?
+        let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
+        XCTAssertEqual(CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, attrs as CFDictionary, &pb), kCVReturnSuccess)
+        let frame = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(frame, [])
+        memset(CVPixelBufferGetBaseAddressOfPlane(frame, 0), 200, CVPixelBufferGetBytesPerRowOfPlane(frame, 0) * 48)
+        memset(CVPixelBufferGetBaseAddressOfPlane(frame, 1), 128, CVPixelBufferGetBytesPerRowOfPlane(frame, 1) * 24)
+        CVPixelBufferUnlockBaseAddress(frame, [])
+        let out = try XCTUnwrap(ClosingOverlay.blurredBase(frame))
+        XCTAssertEqual(CVPixelBufferGetPixelFormatType(out), kCVPixelFormatType_32BGRA)
+        CVPixelBufferLockBaseAddress(out, .readOnly)
+        let p = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to: UInt8.self) + 24 * CVPixelBufferGetBytesPerRow(out) + 32 * 4
+        let (b, g, r, alpha) = (Int(p[0]), Int(p[1]), Int(p[2]), Int(p[3]))
+        CVPixelBufferUnlockBaseAddress(out, .readOnly)
+        for c in [b, g, r] { XCTAssertEqual(c, 150, accuracy: 3) }       // 200 * 3/4
+        XCTAssertEqual(alpha, 255)
+    }
+
+    func testClosingOverlayRenders() throws {
+        // A striped "app window" on a dark desktop, blurred with the closing message on top.
+        let w = 1600, h = 1000
+        let base = try XCTUnwrap(LockedPlaceholder.render(width: w, height: h, title: "Safari", detail: "Start Page"))
+        let blurred = try XCTUnwrap(ClosingOverlay.blurredBase(base))
+        let win = EGFXGraphics.RailWindow(id: 1, x: 200, y: 120, width: 1100, height: 700)
+        let pb = try XCTUnwrap(ClosingOverlay.render(base: blurred, width: w, height: h, windows: [win], title: "Safari is closing\u{2026}", step: 3))
+        XCTAssertEqual(CVPixelBufferGetWidth(pb), w)
+        if let dir = ProcessInfo.processInfo.environment["RDPETE_TEST_OUTPUT"] {
+            CVPixelBufferLockBaseAddress(pb, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+            let ctx = try XCTUnwrap(CGContext(data: CVPixelBufferGetBaseAddress(pb), width: w, height: h, bitsPerComponent: 8,
+                                              bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+            let rep = NSBitmapImageRep(cgImage: try XCTUnwrap(ctx.makeImage()))
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("closing.png"))
+        }
     }
 }

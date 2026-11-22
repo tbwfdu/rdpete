@@ -24,6 +24,8 @@ private struct Pacing {
     var generation = 0
     /// The Mac is locked: real frames are withheld and a placeholder is shown instead.
     var locked = false
+    /// RemoteApp: the "closing" overlay is showing; like `locked`, only rendered frames are sent.
+    var overlay = false
 }
 
 /// MS-RDPEGFX server: one surface mapped to the output, H.264 (AVC420) or uncompressed tiles.
@@ -59,8 +61,43 @@ final class EGFXGraphics {
     private var nextWindowSurface: UInt16 = 0x0100
     /// RemoteApp: stop refreshing window surfaces, so a closing window keeps its last image.
     private var railFrozen = false
+    /// The last frame before the freeze: the base of the "closing" overlay.
+    private var frozenFrame: CVPixelBuffer?
+    private var closingTimer: DispatchSourceTimer?
 
-    func setRailFrozen(_ frozen: Bool) { lock.lock(); railFrozen = frozen; lock.unlock() }
+    func setRailFrozen(_ frozen: Bool) {
+        lock.lock()
+        railFrozen = frozen
+        frozenFrame = frozen ? lastFrame?.0 : nil
+        lock.unlock()
+    }
+
+    /// RemoteApp: shows the frozen window images blurred, with "<app> is closing" and a spinner,
+    /// until the session ends.
+    func showClosing(title: String) {
+        lock.lock()
+        guard railMode, phase == .running, closingTimer == nil, let base = frozenFrame ?? lastFrame?.0 else { lock.unlock(); return }
+        pacing.overlay = true
+        pacing.pending = nil
+        pacing.needKeyframe = true
+        railFrozen = false                    // overlay frames are copied into the window surfaces
+        let windows = railWindows, g = geometry, gen = pacing.generation
+        lock.unlock()
+        guard let blurred = ClosingOverlay.blurredBase(base) else { return }
+        var step = 0
+        let t = DispatchSource.makeTimerSource(queue: control)
+        t.schedule(deadline: .now(), repeating: 0.08)
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); let live = self.phase == .running && self.pacing.overlay; self.lock.unlock()
+            guard live, let pb = ClosingOverlay.render(base: blurred, width: g.pixelWidth, height: g.pixelHeight,
+                                                       windows: windows, title: title, step: step) else { return }
+            step += 1
+            self.captured(pb, CMTime(value: CMTimeValue(Date().timeIntervalSince1970 * 600), timescale: 600), gen, placeholder: true)
+        }
+        t.resume()
+        lock.lock(); closingTimer = t; lock.unlock()
+    }
     private var uncountedFrames = Set<UInt32>()
     /// Serialises everything sent on the graphics channel that depends on the window list.
     private let sendLock = NSLock()
@@ -292,7 +329,8 @@ final class EGFXGraphics {
     }
 
     func stop() {
-        lock.lock(); phase = .stopped; lock.unlock()
+        lock.lock(); phase = .stopped; let t = closingTimer; closingTimer = nil; lock.unlock()
+        t?.cancel()
         stopSource()
     }
 
@@ -303,7 +341,7 @@ final class EGFXGraphics {
         if gen == pacing.generation && !placeholder { lastFrame = (pb, pts, gen) }
         guard phase == .running, gen == pacing.generation, !pacing.suppressed else { lock.unlock(); return }
         // While locked nothing captured leaves the Mac; only the placeholder is sent.
-        if pacing.locked != placeholder { lock.unlock(); return }
+        if (pacing.locked || pacing.overlay) != placeholder { lock.unlock(); return }
         if !pacing.ackSuspended && pacing.inFlight >= pacing.maxInFlight {
             pacing.pending = (pb, pts)   // newest frame wins; sent when the client catches up
             lock.unlock()
