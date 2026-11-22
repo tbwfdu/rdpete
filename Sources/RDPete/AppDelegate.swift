@@ -98,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var detailLine = NSMenuItem()
     private var toggleItem = NSMenuItem()
     private var disconnectItem = NSMenuItem()
+    private var portalItem = NSMenuItem()
 
     init(options: CommandLineOptions) { self.options = options }
 
@@ -144,6 +145,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let copy = NSMenuItem(title: "Copy Address", action: #selector(copyAddress), keyEquivalent: "")
         copy.target = self
         menu.addItem(copy)
+        portalItem = NSMenuItem(title: "Open Web Page", action: #selector(openPortal), keyEquivalent: "")
+        portalItem.target = self
+        menu.addItem(portalItem)
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
@@ -178,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         toggleItem.title = model.isRunning ? "Stop Server" : "Start Server"
         disconnectItem.isEnabled = s.session != nil
+        portalItem.isHidden = s.webPortalURL.isEmpty
     }
 
     @objc private func toggleServer() {
@@ -192,6 +197,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let addr = model.config.port == 3389 ? host : "\(host):\(model.config.port)"
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(addr, forType: .string)
+    }
+
+    @objc private func openPortal() {
+        if let url = URL(string: model.status.webPortalURL) { NSWorkspace.shared.open(url) }
     }
 
     @objc private func showLog() {

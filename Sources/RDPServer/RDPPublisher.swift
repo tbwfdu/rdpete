@@ -33,7 +33,10 @@ public final class RDPPublisher {
     }
 
     /// Loads the publisher certificate, generating it on first use.
+    private static let generationLock = NSLock()
+
     public static func loadOrCreate(directory: URL) throws -> RDPPublisher {
+        generationLock.lock(); defer { generationLock.unlock() }
         let p12URL = directory.appendingPathComponent(fileName)
         let passURL = directory.appendingPathComponent(passName)
         if let data = try? Data(contentsOf: p12URL), let pass = try? String(contentsOf: passURL, encoding: .utf8),
@@ -152,9 +155,11 @@ public final class RDPPublisher {
     }
 
     /// Unsigned .rdp settings for connecting to this Mac. `app` is a name or bundle ID.
-    public static func rdpSettings(kind: Kind, app: String, displayName: String, config: ServerConfig) -> String {
-        let host = config.rdpFileAddress.trimmingCharacters(in: .whitespaces).isEmpty
-            ? ProcessInfo.processInfo.hostName : config.rdpFileAddress.trimmingCharacters(in: .whitespaces)
+    /// The address is the configured one, else `fallbackHost`, else this Mac's host name.
+    public static func rdpSettings(kind: Kind, app: String, displayName: String, config: ServerConfig,
+                                   fallbackHost: String? = nil) -> String {
+        let configured = config.rdpFileAddress.trimmingCharacters(in: .whitespaces)
+        let host = !configured.isEmpty ? configured : (fallbackHost ?? ProcessInfo.processInfo.hostName)
         var lines = ["full address:s:" + (config.port == 3389 ? host : "\(host):\(config.port)"),
                      "username:s:" + config.username]
         switch kind {

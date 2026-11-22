@@ -317,6 +317,21 @@ private struct AppsTab: View {
                 Text("A client picks one with the .rdp setting  alternate shell:s:Safari  (a name or bundle ID). Apps not listed are refused. Apply changes before exporting.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Web page") {
+                Toggle("Publish the apps on a web page (HTTPS)", isOn: $c.webPortal)
+                if c.webPortal {
+                    TextField("Port", value: $c.webPortalPort, format: .number.grouping(.never))
+                    if !model.status.webPortalURL.isEmpty {
+                        HStack {
+                            Text(model.status.webPortalURL).textSelection(.enabled)
+                            Spacer()
+                            Button("Open") { if let u = URL(string: model.status.webPortalURL) { NSWorkspace.shared.open(u) } }
+                        }
+                    }
+                }
+                Text("Opens a second port. Anyone who can reach it sees a login prompt; after logging in with the RDPete user name and password they can download signed .rdp files for the apps below, the desktop, and the Windows trust script. It uses the server's TLS certificate, so browsers warn until they trust it. Failed logins count towards the same lockout as RDP.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Signed .rdp files") {
                 TextField("Address in .rdp files", text: $c.rdpFileAddress, prompt: Text(ProcessInfo.processInfo.hostName))
                 if let p = model.publisher {

@@ -24,6 +24,8 @@ public struct ServerStatus: Equatable, Sendable {
     public var state: ServerState = .stopped
     public var session: SessionSummary?
     public var certificateFingerprint: String = ""
+    /// The download page's address while it is being served.
+    public var webPortalURL: String = ""
     public init() {}
 }
 
@@ -34,6 +36,7 @@ public final class RDPServer {
     private var identity: ServerIdentity?
     private var listenFD: Int32 = -1
     private var acceptThread: Thread?
+    private var portal: WebPortal?
     private let lock = NSLock()
     private var connections: [UUID: RDPConnection] = [:]
     private var activeSession: RDPConnection?
@@ -74,10 +77,28 @@ public final class RDPServer {
         acceptThread = t
         if !config.testPattern { ConsoleMonitor.shared.start() }
         Log.info("listening on \(config.bindAddress):\(config.port)")
-        updateStatus { $0.state = .listening(port: self.config.port); $0.certificateFingerprint = id.sha256Fingerprint }
+        var portalURL = ""
+        if config.webPortal {
+            // The portal is optional: a failure is logged and RDP keeps running.
+            do {
+                let publisher = try RDPPublisher.loadOrCreate(directory: config.dataDirectory)
+                let p = WebPortal(server: self, config: config, identity: id, publisher: publisher, credentials: credentials)
+                try p.start()
+                portal = p
+                portalURL = "https://\(ProcessInfo.processInfo.hostName):\(config.webPortalPort)/"
+            } catch {
+                Log.error("web portal not started: \(error)")
+            }
+        }
+        updateStatus {
+            $0.state = .listening(port: self.config.port); $0.certificateFingerprint = id.sha256Fingerprint
+            $0.webPortalURL = portalURL
+        }
     }
 
     public func stop() {
+        portal?.stop()
+        portal = nil
         if listenFD >= 0 {
             Darwin.shutdown(listenFD, SHUT_RDWR)
             Darwin.close(listenFD)
@@ -89,7 +110,7 @@ public final class RDPServer {
         lock.unlock()
         for c in all { c.terminate(errorInfo: ShareControl.errinfoRPCInitiatedDisconnect, wait: true) }
         privacy.shutdown()
-        updateStatus { $0.state = .stopped; $0.session = nil }
+        updateStatus { $0.state = .stopped; $0.session = nil; $0.webPortalURL = "" }
     }
 
     public func update(config: ServerConfig) throws {
@@ -247,7 +268,7 @@ public final class RDPServer {
         lock.lock(); failures[address] = nil; lock.unlock()
     }
 
-    private func isLockedOut(_ address: String) -> Bool {
+    func isLockedOut(_ address: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         let now = Date()
         let list = (failures[address] ?? []).filter { now.timeIntervalSince($0) < 300 }

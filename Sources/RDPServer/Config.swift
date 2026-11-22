@@ -88,6 +88,9 @@ public struct ServerConfig: Codable, Equatable, Sendable {
     public var allowedClientApps: [String] = []
     /// Host name (or address) written into exported .rdp files (empty = this Mac's host name).
     public var rdpFileAddress: String = ""
+    /// Serve a login-protected HTTPS page with the signed .rdp files and the trust script.
+    public var webPortal: Bool = false
+    public var webPortalPort: UInt16 = 8443
     public init() {}
 
     static let defaultsKey = "ServerConfig"
@@ -123,6 +126,7 @@ public struct ServerConfig: Codable, Equatable, Sendable {
         autoUnlock = v(.autoUnlock, autoUnlock)
         publishedApp = v(.publishedApp, publishedApp); allowedClientApps = v(.allowedClientApps, allowedClientApps)
         rdpFileAddress = v(.rdpFileAddress, rdpFileAddress)
+        webPortal = v(.webPortal, webPortal); webPortalPort = v(.webPortalPort, webPortalPort)
     }
 
     public var dataDirectory: URL {

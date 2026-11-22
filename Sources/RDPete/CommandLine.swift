@@ -48,6 +48,8 @@ struct CommandLineOptions {
       --no-lock-on-input      don't lock when this Mac's own keyboard or mouse is used
       --lock-after <s>        lock this Mac s seconds after a session ends (0 = never; default 30)
       --no-auto-unlock        don't unlock a locked Mac with the session password
+      --web-portal            serve the signed .rdp files on a login-protected HTTPS page
+      --web-port <n>          port for that page (default 8443)
       --test-pattern          serve a synthetic test image (no permissions needed)
       --data-dir <path>       where the TLS identity is stored
       --verbose               debug logging
@@ -102,6 +104,8 @@ struct CommandLineOptions {
             case "--no-lock-on-input": o.overrides.append { $0.lockOnLocalInput = false }
             case "--lock-after": let v = Int(next()) ?? 30; o.overrides.append { $0.lockAfterDisconnectSeconds = max(0, v) }
             case "--no-auto-unlock": o.overrides.append { $0.autoUnlock = false }
+            case "--web-portal": o.overrides.append { $0.webPortal = true }
+            case "--web-port": let v = UInt16(next()) ?? 8443; o.overrides.append { $0.webPortalPort = v }
             case "--verbose": o.overrides.append { $0.verboseLogging = true }
             case "--data-dir": o.dataDir = next()
             case "--set-password": o.setPassword = true

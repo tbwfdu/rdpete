@@ -122,6 +122,15 @@ From the command line:
 /Applications/RDPete.app/Contents/MacOS/RDPete --export-publisher ~/Desktop/RDPete-trust
 ```
 
+### Web page
+
+Turn on **Publish the apps on a web page** under Settings ▸ Apps (or run with `--web-portal`). RDPete then also serves `https://<mac>:8443/` (the port is configurable), and **Open Web Page** appears in the menu. After logging in with the RDPete user name and password, the page lists the apps clients may request, with their icons. Each app has an **Open** link (RemoteApp) and a **Full session** link, which download a freshly signed .rdp file. There are also a desktop link, the trust script and the certificate, so a new PC can be set up from the browser alone.
+
+- **Login:** HTTP Basic over TLS. It is checked against the same stored password hash as RDP, and failed logins count towards the same 5-strike lockout.
+- **Address in the .rdp files:** the address the browser used, unless **Address in .rdp files** is set.
+- **Browser warning:** the page uses the RDP server's TLS certificate. A browser warns about the self-signed one; compare the SHA-256 at the bottom of the page with the one under Security.
+- **Exposure:** it opens a second port. Leave it off if the Mac is reachable from networks you don't trust.
+
 `scripts/sign-rdp.ps1` is still there for signing .rdp files on a Windows PC with a certificate of your own.
 
 ## Command line
@@ -132,6 +141,7 @@ From the command line:
 /Applications/RDPete.app/Contents/MacOS/RDPete --set-password
 /Applications/RDPete.app/Contents/MacOS/RDPete --check-permissions
 /Applications/RDPete.app/Contents/MacOS/RDPete --headless --verbose
+/Applications/RDPete.app/Contents/MacOS/RDPete --headless --web-portal
 ```
 
 ### Self-test with the probe client
