@@ -179,9 +179,13 @@ public enum WindowOrders {
         public var title: String
         public var x: Int, y: Int, width: Int, height: Int
         public var isPopup: Bool
-        public init(id: UInt32, owner: UInt32 = 0, title: String, x: Int, y: Int, width: Int, height: Int, isPopup: Bool) {
+        /// Minimized (or hidden) on the Mac: still listed, as Windows does, so the client keeps a
+        /// taskbar button instead of thinking the app has gone.
+        public var minimized: Bool
+        public init(id: UInt32, owner: UInt32 = 0, title: String, x: Int, y: Int, width: Int, height: Int, isPopup: Bool, minimized: Bool = false) {
             self.id = id; self.owner = owner; self.title = title
             self.x = x; self.y = y; self.width = width; self.height = height; self.isPopup = isPopup
+            self.minimized = minimized
         }
         // As in the MS-RDPERP capture of a Windows server: visible overlapped windows (0x14CF0000,
         // WS_EX_WINDOWEDGE), and visible tool-window popups.
@@ -215,7 +219,7 @@ public enum WindowOrders {
         w.u32le(win.id)
         w.u32le(win.owner)                                   // OwnerWindowId
         w.u32le(win.style); w.u32le(win.exStyle)             // Style, ExtendedStyle
-        w.u8(5)                                              // ShowState: SW_SHOW
+        w.u8(win.minimized ? 2 : 5)                          // ShowState: SW_SHOWMINIMIZED or SW_SHOW
         w.append(unicode(win.title))                         // TitleInfo
         w.i32le(Int32(win.x)); w.i32le(Int32(win.y))         // ClientOffset (screen position of the content)
         w.u32le(0); w.u32le(0)                               // Left, right resize margins (macOS draws its own)

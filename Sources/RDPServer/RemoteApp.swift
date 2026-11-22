@@ -29,6 +29,8 @@ final class RemoteAppSession {
     private var lastZ: [UInt32] = []
     private var lastActive: UInt32 = 0
     private var synced = false
+    /// Consecutive polls with no windows at all after the app had some: the user closed the last one.
+    private var emptyPolls = 0
     private var timer: DispatchSourceTimer?
     private var iconSent = Set<UInt32>()
     private let firstApp = DispatchSemaphore(value: 0)
@@ -281,7 +283,27 @@ final class RemoteAppSession {
             Log.info("RemoteApp: sending \(icons.count / 2) window icon(s)")
             output?.sendWindowOrders(icons)
         }
-        let windows = currentWindows()
+        var windows = currentWindows()
+        // A window that left the screen but still exists was minimized (or its app hidden): keep it
+        // listed as minimized, as Windows does, so mstsc keeps its taskbar button.
+        let onScreen = Set(windows.map(\.id))
+        let vanished = known.values.filter { !onScreen.contains($0.id) && !$0.isPopup }
+        if !vanished.isEmpty {
+            let alive = existingWindowIDs(Set(vanished.map(\.id)))
+            for var w in vanished where alive.contains(w.id) { w.minimized = true; windows.append(w) }
+        }
+        // Closing the last window ends the session, as closing a Windows RemoteApp does
+        // (otherwise mstsc falls back to its "Starting your app" dialog).
+        if synced && windows.isEmpty && !publishers.isEmpty && !testMode {
+            emptyPolls += 1
+            if emptyPolls == 15 {
+                Log.info("RemoteApp: the app's last window closed; ending the session")
+                output?.railAllAppsQuit()
+                return
+            }
+        } else {
+            emptyPolls = 0
+        }
         var orders: [[UInt8]] = []
         if debug.contains("desktop") && !synced && !windows.isEmpty { orders.append(WindowOrders.desktop(arcBegan: true)) }
         let ids = Set(windows.map(\.id))
@@ -302,8 +324,9 @@ final class RemoteAppSession {
             }
             known[w.id] = w
         }
-        let z = windows.map(\.id)
-        let active = windows.first { !$0.isPopup }?.id ?? 0
+        let shown = windows.filter { !$0.minimized }
+        let z = shown.map(\.id)
+        let active = shown.first { !$0.isPopup }?.id ?? 0
         // No monitored-desktop orders for now: xrdp works with mstsc without them.
         if !synced && !windows.isEmpty {
             if debug.contains("desktop") { orders.append(WindowOrders.desktop(arcCompleted: true, active: active, zOrder: z)) }
@@ -317,7 +340,7 @@ final class RemoteAppSession {
             Log.debug("RemoteApp: \(orders.count) window order(s); first: \(first.prefix(96).map { String(format: "%02x", $0) }.joined())")
         }
         output?.sendWindowOrders(orders)
-        output?.railWindowsChanged(windows.map { EGFXGraphics.RailWindow(id: $0.id, x: $0.x, y: $0.y, width: $0.width, height: $0.height) })
+        output?.railWindowsChanged(shown.map { EGFXGraphics.RailWindow(id: $0.id, x: $0.x, y: $0.y, width: $0.width, height: $0.height) })
     }
 
     private func iconOrders(for windowID: UInt32) -> [[UInt8]]? {
@@ -366,8 +389,15 @@ final class RemoteAppSession {
         return nil
     }
 
+    /// Window server IDs that still exist, on screen or not.
+    private func existingWindowIDs(_ ids: Set<UInt32>) -> Set<UInt32> {
+        guard let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return Set(list.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }.filter { ids.contains($0) })
+    }
+
     private func raise(windowID: UInt32) {
         guard let (w, app) = axWindow(windowID) else { return }
+        AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         AXUIElementPerformAction(w, kAXRaiseAction as CFString)
         app.activate()
     }
