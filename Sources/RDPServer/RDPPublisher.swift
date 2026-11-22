@@ -49,6 +49,7 @@ public final class RDPPublisher {
         try ServerIdentity.generate(p12URL: p12URL, passURL: passURL,
                                     subject: "CN = RDPete Publisher\nO = \(host.isEmpty ? "RDPete" : host)",
                                     extensions: """
+                                    basicConstraints = critical,CA:FALSE
                                     keyUsage = critical,digitalSignature
                                     extendedKeyUsage = serverAuth,codeSigning
                                     """)
@@ -77,15 +78,28 @@ public final class RDPPublisher {
     /// DER certificate, for a .cer file.
     public var certificateFile: Data { Data(certificate) }
 
+    /// The generated self-signed TLS certificate, or nil when a CA-issued PKCS#12 is configured
+    /// (that one is trusted through its CA instead).
+    public static func selfSignedServerCertificate(config: ServerConfig) -> [UInt8]? {
+        guard config.certificatePath.isEmpty,
+              let id = try? ServerIdentity.loadOrCreate(directory: config.dataDirectory, extraNames: config.certificateNames) else { return nil }
+        return Array(SecCertificateCopyData(id.certificate) as Data)
+    }
+
     /// PowerShell script that trusts this certificate on a Windows PC (Administrator), with
-    /// -WhatIf for a dry run, a confirmation prompt, and -Remove to undo.
-    public var trustScript: String {
+    /// -WhatIf for a dry run, a confirmation prompt, and -Remove to undo. With `serverCertificate`
+    /// it also trusts RDPete's self-signed TLS certificate, which RemoteApp and Desktop
+    /// Connections requires before it subscribes to the feed.
+    public func trustScript(serverCertificate: [UInt8]?) -> String {
         let b64 = Data(certificate).base64EncodedString()
+        let tlsB64 = serverCertificate.map { Data($0).base64EncodedString() } ?? ""
         return """
-        # Trusts the RDPete .rdp publisher certificate on this PC, so mstsc opens .rdp files signed by
-        # RDPete without the "Unknown remote connection" warning. It changes two things:
-        #   1. adds the certificate to the Local Machine Trusted Root store
-        #   2. adds its thumbprint to the TrustedCertThumbprints policy (existing entries are kept)
+        # Trusts RDPete's certificates on this PC:
+        #   1. adds the .rdp publisher certificate to the Local Machine Trusted Root store
+        #   2. adds its thumbprint to the TrustedCertThumbprints policy (existing entries are kept),
+        #      so mstsc opens .rdp files signed by RDPete without the "Unknown remote connection" warning
+        #   3. adds RDPete's self-signed server (TLS) certificate to Trusted Root, if included, so
+        #      RemoteApp and Desktop Connections can subscribe to its feed and mstsc trusts the server
         #
         # Run in an Administrator PowerShell. Add -WhatIf to see the changes without making them,
         # or -Remove to undo them:
@@ -114,10 +128,19 @@ public final class RDPPublisher {
         if (Test-Path $key) { $current = (Get-ItemProperty -Path $key -Name TrustedCertThumbprints -ErrorAction SilentlyContinue).TrustedCertThumbprints }
         $list = @("$current" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
+        $tls = $null
+        if ('\(tlsB64)') {
+            $tls = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, [Convert]::FromBase64String('\(tlsB64)'))
+            Write-Host "Server certificate: $($tls.Subject) ($($tls.Thumbprint))"
+        }
+
         $store = New-Object System.Security.Cryptography.X509Certificates.X509Store 'Root', 'LocalMachine'
         if ($Remove) {
             if ($PSCmdlet.ShouldProcess('LocalMachine\\Root', "Remove certificate $thumb")) {
                 $store.Open('ReadWrite'); $store.Remove($cert); $store.Close()
+            }
+            if ($tls -and $PSCmdlet.ShouldProcess('LocalMachine\\Root', "Remove server certificate $($tls.Thumbprint)")) {
+                $store.Open('ReadWrite'); $store.Remove($tls); $store.Close()
             }
             $rest = @($list | Where-Object { $_ -ne $thumb })
             if ($rest.Count -ne $list.Count -and $PSCmdlet.ShouldProcess($key, "Set TrustedCertThumbprints to '$($rest -join ',')'")) {
@@ -129,6 +152,9 @@ public final class RDPPublisher {
 
         if ($PSCmdlet.ShouldProcess('LocalMachine\\Root', "Add certificate $($cert.Subject) ($thumb)")) {
             $store.Open('ReadWrite'); $store.Add($cert); $store.Close()
+        }
+        if ($tls -and $PSCmdlet.ShouldProcess('LocalMachine\\Root', "Add server certificate $($tls.Subject) ($($tls.Thumbprint))")) {
+            $store.Open('ReadWrite'); $store.Add($tls); $store.Close()
         }
         if ($list -contains $thumb) {
             Write-Host 'TrustedCertThumbprints already lists this certificate.'

@@ -129,6 +129,12 @@ public struct ServerConfig: Codable, Equatable, Sendable {
         webPortal = v(.webPortal, webPortal); webPortalPort = v(.webPortalPort, webPortalPort)
     }
 
+    /// Extra names for the generated TLS certificate: the address written into .rdp files.
+    public var certificateNames: [String] {
+        let a = rdpFileAddress.trimmingCharacters(in: .whitespaces)
+        return a.isEmpty ? [] : [a]
+    }
+
     public var dataDirectory: URL {
         if !dataDirectoryOverride.isEmpty { return URL(fileURLWithPath: (dataDirectoryOverride as NSString).expandingTildeInPath) }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/RDPete")

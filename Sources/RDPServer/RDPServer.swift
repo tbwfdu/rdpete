@@ -62,7 +62,7 @@ public final class RDPServer {
         stop()
         Log.minimumLevel = config.verboseLogging ? .debug : .info
         let id = try ServerIdentity.loadOrCreate(directory: config.dataDirectory, customPath: config.certificatePath,
-                                                 customPassword: CertificatePassword.load())
+                                                 customPassword: CertificatePassword.load(), extraNames: config.certificateNames)
         identity = id
         Log.info("TLS certificate \(id.subject) SHA-256 \(id.sha256Fingerprint)")
         if config.requireNLA && credentials.ntHash(for: config.username) == nil {

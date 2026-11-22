@@ -131,6 +131,27 @@ Turn on **Publish the apps on a web page** under Settings ▸ Apps (or run with 
 - **Browser warning:** the page uses the RDP server's TLS certificate. A browser warns about the self-signed one; compare the SHA-256 at the bottom of the page with the one under Security.
 - **Exposure:** it opens a second port. Leave it off if the Mac is reachable from networks you don't trust.
 
+### Subscribing (RemoteApp and Desktop Connections, Windows App)
+
+With the web page on, RDPete also serves a RemoteApp and Desktop Connections feed (MS-TSWP) at `https://<mac>:8443/RDWeb/Feed/webfeed.aspx`. The page shows the URL, and so does Settings ▸ Apps. The feed lists every app clients may request as a RemoteApp, plus the desktop, each with its icon and a signed .rdp file. Subscribed clients pick up changes when they refresh (Windows does this daily).
+
+- **Windows:**
+  1. Run the trust script. It now also trusts RDPete's self-signed TLS certificate, which Windows requires before it subscribes.
+  2. Open Control Panel ▸ RemoteApp and Desktop Connections ▸ Access RemoteApp and desktops, and enter the feed URL.
+  3. Log in with the RDPete user name and password. The apps appear in the Start menu under Work Resources.
+- **Windows App on Mac, iPad or iPhone:**
+  1. Download the server certificate from the web page and trust it. On a Mac, open it in Keychain Access and set it to Always Trust.
+  2. Choose + ▸ Add Workspace and enter the feed URL.
+  3. Log in with the RDPete user name and password.
+
+How login works for these clients:
+
+- They log in with NTLM over HTTPS, the only scheme Windows App handles, using the same password as RDP.
+- Windows then uses the feed's login ticket (an `.ASPXAUTH` cookie). Tickets last 7 days or until RDPete restarts.
+- Failed logins count towards the RDP lockout.
+
+The certificate must match the address the clients use. If you set **Address in .rdp files**, click **Generate New Self-Signed Certificate** under Security so that address is added to it, then run the trust script again.
+
 `scripts/sign-rdp.ps1` is still there for signing .rdp files on a Windows PC with a certificate of your own.
 
 ## Command line

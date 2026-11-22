@@ -57,7 +57,8 @@ public final class ServerIdentity {
     }
 
     /// Loads the configured certificate, or the generated one (creating it on first use).
-    public static func loadOrCreate(directory: URL, customPath: String = "", customPassword: String = "") throws -> ServerIdentity {
+    public static func loadOrCreate(directory: URL, customPath: String = "", customPassword: String = "",
+                                    extraNames: [String] = []) throws -> ServerIdentity {
         if !customPath.isEmpty {
             let data = try Data(contentsOf: URL(fileURLWithPath: (customPath as NSString).expandingTildeInPath))
             return try load(p12: data, password: customPassword)
@@ -68,7 +69,7 @@ public final class ServerIdentity {
             if let id = try? load(p12: data, password: pass) { return id }
             Log.warning("stored TLS identity unreadable; generating a new one")
         }
-        try generate(p12URL: p12URL, passURL: passURL)
+        try generate(p12URL: p12URL, passURL: passURL, extraNames: extraNames)
         return try load(p12: Data(contentsOf: p12URL), password: String(contentsOf: passURL, encoding: .utf8))
     }
 
@@ -78,15 +79,22 @@ public final class ServerIdentity {
     }
 
     /// Generates the RSA-2048 self-signed TLS certificate.
-    static func generate(p12URL: URL, passURL: URL) throws {
+    static func generate(p12URL: URL, passURL: URL, extraNames: [String] = []) throws {
         let host = ProcessInfo.processInfo.hostName
         let short = host.components(separatedBy: ".").first ?? host
         let cn = short.isEmpty ? "RDPete" : short
+        var names = ["DNS:\(cn)", "DNS:\(cn).local", "DNS:\(host)"]
+        for n in extraNames {
+            var v4 = in_addr(), v6 = in6_addr()
+            let isIP = inet_pton(AF_INET, n, &v4) == 1 || inet_pton(AF_INET6, n, &v6) == 1
+            let entry = (isIP ? "IP:" : "DNS:") + n
+            if !names.contains(entry), n.allSatisfy({ $0.isLetter || $0.isNumber || ".-:".contains($0) }) { names.append(entry) }
+        }
         try generate(p12URL: p12URL, passURL: passURL, subject: "CN = \(cn)", extensions: """
             basicConstraints = critical,CA:FALSE
             keyUsage = critical,digitalSignature,keyEncipherment
             extendedKeyUsage = serverAuth
-            subjectAltName = DNS:\(cn),DNS:\(cn).local,DNS:\(host)
+            subjectAltName = \(names.joined(separator: ","))
             """)
         Log.info("generated self-signed TLS certificate for \(cn)")
     }

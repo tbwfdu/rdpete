@@ -327,9 +327,14 @@ private struct AppsTab: View {
                             Spacer()
                             Button("Open") { if let u = URL(string: model.status.webPortalURL) { NSWorkspace.shared.open(u) } }
                         }
+                        let feed = model.status.webPortalURL + "RDWeb/Feed/webfeed.aspx"
+                        HStack {
+                            LabeledContent("Feed URL") { Text(feed).textSelection(.enabled) }
+                            Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(feed, forType: .string) }
+                        }
                     }
                 }
-                Text("Opens a second port. Anyone who can reach it sees a login prompt; after logging in with the RDPete user name and password they can download signed .rdp files for the apps below, the desktop, and the Windows trust script. It uses the server's TLS certificate, so browsers warn until they trust it. Failed logins count towards the same lockout as RDP.")
+                Text("Opens a second port. Anyone who can reach it sees a login prompt; after logging in with the RDPete user name and password they can download signed .rdp files for the apps below, the desktop, and the Windows trust script. Windows (Control Panel ▸ RemoteApp and Desktop Connections) and Windows App on Mac, iPad and iPhone (Add Workspace) can subscribe to the feed URL. It uses the server's TLS certificate, which those clients must trust: on Windows the trust script does that. If you set an address for .rdp files, generate a new TLS certificate under Security so the address is in it. Failed logins count towards the same lockout as RDP.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Signed .rdp files") {
@@ -399,7 +404,7 @@ private struct AppsTab: View {
         guard let publisher = model.loadPublisher(),
               let url = Self.save(name: "Trust-RDPete-Publisher.ps1", type: UTType(filenameExtension: "ps1") ?? .plainText) else { return }
         // UTF-8 with a BOM, so Windows PowerShell 5.1 reads it correctly.
-        do { try (Data([0xEF, 0xBB, 0xBF]) + Data(publisher.trustScript.replacingOccurrences(of: "\n", with: "\r\n").utf8)).write(to: url)
+        do { try (Data([0xEF, 0xBB, 0xBF]) + Data(publisher.trustScript(serverCertificate: RDPPublisher.selfSignedServerCertificate(config: model.config)).replacingOccurrences(of: "\n", with: "\r\n").utf8)).write(to: url)
              exportMessage = "Saved \(url.lastPathComponent)." }
         catch { exportMessage = "Could not save: \(error.localizedDescription)" }
     }

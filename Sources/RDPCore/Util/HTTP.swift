@@ -48,6 +48,21 @@ public struct HTTPRequest: Equatable {
         return (String(s[..<colon]), String(s[s.index(after: colon)...]))
     }
 
+    /// A cookie's value from the Cookie header.
+    public func cookie(_ name: String) -> String? {
+        guard let header = headers["cookie"] else { return nil }
+        for part in header.split(separator: ";") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            if kv.count == 2, kv[0].trimmingCharacters(in: .whitespaces) == name {
+                return kv[1].trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    /// Whether the client wants the connection kept open (HTTP/1.1 default).
+    public var keepAlive: Bool { headers["connection"]?.lowercased().contains("close") != true }
+
     /// Host name from the Host header without the port, if it is a plausible host name or address.
     public var hostName: String? {
         guard var h = headers["host"], !h.isEmpty else { return nil }
@@ -64,9 +79,10 @@ public struct HTTPRequest: Equatable {
 }
 
 public enum HTTPResponse {
-    public static func build(status: Int, reason: String, headers: [(String, String)], body: [UInt8], includeBody: Bool = true) -> [UInt8] {
+    public static func build(status: Int, reason: String, headers: [(String, String)], body: [UInt8],
+                             includeBody: Bool = true, keepAlive: Bool = false) -> [UInt8] {
         var head = "HTTP/1.1 \(status) \(reason)\r\n"
-        for (k, v) in headers + [("Content-Length", String(body.count)), ("Connection", "close")] {
+        for (k, v) in headers + [("Content-Length", String(body.count)), ("Connection", keepAlive ? "keep-alive" : "close")] {
             head += "\(k): \(v)\r\n"
         }
         head += "\r\n"

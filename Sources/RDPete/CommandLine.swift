@@ -194,7 +194,7 @@ struct CommandLineOptions {
                     let d = URL(fileURLWithPath: (dir as NSString).expandingTildeInPath)
                     try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
                     try publisher.certificateFile.write(to: d.appendingPathComponent("RDPete Publisher.cer"))
-                    let script = Data([0xEF, 0xBB, 0xBF]) + Data(publisher.trustScript.replacingOccurrences(of: "\n", with: "\r\n").utf8)
+                    let script = Data([0xEF, 0xBB, 0xBF]) + Data(publisher.trustScript(serverCertificate: RDPPublisher.selfSignedServerCertificate(config: cfg)).replacingOccurrences(of: "\n", with: "\r\n").utf8)
                     try script.write(to: d.appendingPathComponent("Trust-RDPete-Publisher.ps1"))
                     print("Wrote RDPete Publisher.cer and Trust-RDPete-Publisher.ps1 to \(d.path)")
                     print("Thumbprint: \(publisher.thumbprint)")
