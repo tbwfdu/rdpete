@@ -49,6 +49,8 @@ final class RemoteAppSession {
     private let firstApp = DispatchSemaphore(value: 0)
     private var stopped = false
     private var menuStrip: (width: Int, height: Int, pid: pid_t, title: String)?
+    /// The client's work area; the menu strip sits at its top-left (below a Mac client's menu bar).
+    private var workArea: (left: Int, top: Int, right: Int, bottom: Int)?
     private var lastMenuScan = Date.distantPast
     private var pendingIcons: [[UInt8]] = []
     var iconCaches = 0
@@ -112,8 +114,11 @@ final class RemoteAppSession {
         switch msg {
         case .handshake(let build): Log.info("RemoteApp: client handshake (build \(build))")
         case .handshakeEx(let build, _): Log.info("RemoteApp: client extended handshake (build \(build))")
-        case .sysparam(let param):
-            if param == 0x002F { queue.async { self.clientReady = true } }   // SPI_SETWORKAREA
+        case let .workArea(l, t, r, b):
+            Log.info("RemoteApp: client work area \(l),\(t) to \(r),\(b)")
+            queue.async { self.workArea = (l, t, r, b); self.clientReady = true }
+        case .sysparam:
+            break
         case .clientStatus, .cloak, .other: break
         case let .exec(program, _, args):
             exec(program: program, arguments: args)
@@ -276,7 +281,8 @@ final class RemoteAppSession {
             menuStrip = scanMenuBar(pid: pid)
         }
         guard let m = menuStrip else { return nil }
-        return WindowOrders.Window(id: RemoteAppSession.menuStripID, title: m.title, x: 0, y: 0, width: m.width, height: m.height, isPopup: true)
+        return WindowOrders.Window(id: RemoteAppSession.menuStripID, title: m.title, x: max(0, workArea?.left ?? 0),
+                                   y: max(0, workArea?.top ?? 0), width: m.width, height: m.height, isPopup: true)
     }
 
     private func scanMenuBar(pid: pid_t) -> (width: Int, height: Int, pid: pid_t, title: String)? {
@@ -388,7 +394,8 @@ final class RemoteAppSession {
         if !synced && !windows.isEmpty {
             if debug.contains("desktop") { orders.append(WindowOrders.desktop(arcCompleted: true, active: active, zOrder: z)) }
             synced = true
-            Log.info("RemoteApp: \(windows.count) window(s) synced to the client")
+            Log.info("RemoteApp: \(windows.count) window(s) synced to the client: " +
+                     windows.map { "\($0.isPopup ? "popup" : "window") \($0.width)x\($0.height) at \($0.x),\($0.y)" }.joined(separator: "; "))
         }
         lastZ = z
         lastActive = active

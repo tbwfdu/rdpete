@@ -11,6 +11,16 @@ final class RAILTests: XCTestCase {
         XCTAssertEqual(RAIL.programName("||Calculator"), "Calculator")
     }
 
+    func testWorkAreaParse() throws {
+        var w = ByteWriter()
+        w.u16le(0x0003); w.u16le(16); w.u32le(0x002F)
+        w.i16le(0); w.i16le(25); w.i16le(1512); w.i16le(945)
+        XCTAssertEqual(try RAIL.parse(w.bytes), .workArea(left: 0, top: 25, right: 1512, bottom: 945))
+        var o = ByteWriter()
+        o.u16le(0x0003); o.u16le(9); o.u32le(0x0011); o.u8(0)
+        XCTAssertEqual(try RAIL.parse(o.bytes), .sysparam(param: 0x0011))
+    }
+
     func testWindowOrderLayout() throws {
         let win = WindowOrders.Window(id: 0x42, title: "Hi", x: 10, y: 20, width: 300, height: 200, isPopup: false)
         let o = WindowOrders.window(win, isNew: true)

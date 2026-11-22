@@ -87,6 +87,8 @@ public enum RAIL {
         case clientStatus(flags: UInt32)
         case exec(program: String, workingDir: String, arguments: String)
         case sysparam(param: UInt32)
+        /// SPI_SETWORKAREA: the client's usable desktop area (screen minus taskbar or menu bar).
+        case workArea(left: Int, top: Int, right: Int, bottom: Int)
         case activate(windowID: UInt32, enabled: Bool)
         case syscommand(windowID: UInt32, command: UInt16)
         case windowMove(windowID: UInt32, left: Int, top: Int, right: Int, bottom: Int)
@@ -112,7 +114,13 @@ public enum RAIL {
             let dir = String(utf16le: try b.bytes(lDir))
             let args = String(utf16le: try b.bytes(min(lArgs, b.remaining)))
             return .exec(program: exe, workingDir: dir, arguments: args)
-        case .sysparam: return .sysparam(param: try b.u32le())
+        case .sysparam:
+            let param = try b.u32le()
+            if param == 0x002F, b.remaining >= 8 {
+                let l = Int(try b.i16le()), t = Int(try b.i16le()), rr = Int(try b.i16le()), bb = Int(try b.i16le())
+                return .workArea(left: l, top: t, right: rr, bottom: bb)
+            }
+            return .sysparam(param: param)
         case .activate: return .activate(windowID: try b.u32le(), enabled: try b.u8() != 0)
         case .syscommand: return .syscommand(windowID: try b.u32le(), command: try b.u16le())
         case .windowMove:

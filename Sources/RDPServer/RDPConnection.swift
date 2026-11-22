@@ -228,6 +228,9 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
         Log.info("\(info.clientAddress): client '\(clientData.clientName)' build \(clientData.clientBuild) " +
                  "desktop \(clientData.desktopWidth)x\(clientData.desktopHeight) scale \(clientData.effectiveScaleFactor)% " +
                  "monitors \(clientData.monitors.count) channels \(clientData.channels.map(\.name)) gfx \(clientData.supportsGFX)")
+        for m in clientData.monitors {
+            Log.info("\(info.clientAddress): monitor \(m.left),\(m.top) to \(m.right),\(m.bottom)\(m.primary ? " (primary)" : "")")
+        }
 
         var ids: [UInt16] = []
         for (i, ch) in clientData.channels.enumerated() {
