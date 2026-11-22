@@ -86,10 +86,6 @@ public struct ServerConfig: Codable, Equatable, Sendable {
     public var publishedApp: String = ""
     /// Apps a client may pick with the .rdp "alternate shell" setting (bundle IDs or names).
     public var allowedClientApps: [String] = []
-    /// Experimental: drive RemoteApp windows through the graphics pipeline (per-window surfaces)
-    /// instead of bitmap updates. Off by default: mstsc rejects it.
-    public var remoteAppUsesGraphicsPipeline: Bool = false
-
     public init() {}
 
     static let defaultsKey = "ServerConfig"
@@ -124,7 +120,6 @@ public struct ServerConfig: Codable, Equatable, Sendable {
         lockAfterDisconnectSeconds = v(.lockAfterDisconnectSeconds, lockAfterDisconnectSeconds)
         autoUnlock = v(.autoUnlock, autoUnlock)
         publishedApp = v(.publishedApp, publishedApp); allowedClientApps = v(.allowedClientApps, allowedClientApps)
-        remoteAppUsesGraphicsPipeline = v(.remoteAppUsesGraphicsPipeline, remoteAppUsesGraphicsPipeline)
     }
 
     public var dataDirectory: URL {

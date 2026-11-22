@@ -499,10 +499,10 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
             c.begin()
         }
 
-        // RemoteApp windows are cut out of a bitmap-updated desktop (the path mstsc accepts);
-        // the graphics pipeline is used for full-desktop sessions.
-        let useGFX = clientData.supportsGFX && !(isRemoteApp && !config.remoteAppUsesGraphicsPipeline)
-        if isRemoteApp && !useGFX { Log.info("RemoteApp: using bitmap updates for window content") }
+        // RemoteApp windows get per-window surfaces fed from the H.264 desktop surface. The
+        // `bitmaps` diagnostic switch falls back to bitmap updates.
+        let useGFX = clientData.supportsGFX && !(isRemoteApp && railDebug.contains("bitmaps"))
+        if isRemoteApp { Log.info("RemoteApp: window content via \(useGFX ? "the graphics pipeline (H.264)" : "bitmap updates")") }
         if useGFX, channelIDByName["drdynvc"] != nil {
             sendStatic("drdynvc", DVC.capabilitiesRequest(version: 3))
             DispatchQueue.global().asyncAfter(deadline: .now() + 8) { [weak self] in
