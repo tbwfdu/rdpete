@@ -120,7 +120,13 @@ final class RemoteAppSession {
             }
             DispatchQueue.main.async { self.sysCommand(id, command) }
         case let .windowMove(id, l, t, r, b):
+            // Ends a local move if one is running (keyboard moves end this way).
+            moveLock.lock()
+            let wasMoving = localMove?.id == id
+            if wasMoving { localMove = nil }
+            moveLock.unlock()
             DispatchQueue.main.async { self.move(windowID: id, left: l, top: t, right: r, bottom: b) }
+            if wasMoving { output?.sendRail(RAIL.localMoveSize(windowID: id, start: false, x: l, y: t)) }
         case .sysmenu:
             break
         case .getAppID(let id):
@@ -434,6 +440,93 @@ final class RemoteAppSession {
                 var m: CFTypeRef?
                 return AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute as CFString, &m) == .success && (m as? Bool) == true
             }
+        }
+        return false
+    }
+
+    // MARK: Local move (MS-RDPERP 1.3.2.5)
+
+    /// A title-bar drag handed to the client: it moves its window locally at full speed and sends
+    /// the button-up when done, so the Mac window moves once instead of in 10 Hz steps.
+    private struct LocalMove { var id: UInt32; var offsetX: Int; var offsetY: Int; var width: Int; var height: Int }
+    private let moveLock = NSLock()
+    private var localMove: LocalMove?
+
+    /// Runs on the reader thread for every input batch. Returns the events the Mac should receive.
+    func filterInput(_ events: [InputEvent]) -> [InputEvent] {
+        guard !debug.contains("no-localmove") else { return events }
+        var out: [InputEvent] = []
+        for e in events {
+            guard case let .mouse(flags, x, y) = e, flags & InputEvent.ptrButton1 != 0 else { out.append(e); continue }
+            let down = flags & InputEvent.ptrDown != 0
+            moveLock.lock(); let current = localMove; moveLock.unlock()
+            if let m = current {
+                if !down { endLocalMove(m, upX: Int(x), upY: Int(y)) }
+                continue                                    // the client owns the drag
+            }
+            if down, beginLocalMove(x: Int(x), y: Int(y)) { continue }
+            out.append(e)
+        }
+        return out
+    }
+
+    /// Starts a local move if (x, y) is on a draggable part of a published window's title bar.
+    private func beginLocalMove(x: Int, y: Int) -> Bool {
+        let (target, g, display, pids) = queue.sync { () -> (WindowOrders.Window?, SessionGeometry, CGDirectDisplayID, Set<pid_t>) in
+            let front = lastZ.compactMap { known[$0] }.first { w in
+                !w.isPopup && !w.minimized && x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height
+            }
+            return (front, geometry, displayID, publishedPIDs())
+        }
+        guard let w = target else { return false }
+        let db = CGDisplayBounds(display)
+        let sx = db.width / CGFloat(max(1, g.pixelWidth)), sy = db.height / CGFloat(max(1, g.pixelHeight))
+        let point = CGPoint(x: db.minX + CGFloat(x) * sx, y: db.minY + CGFloat(y) * sy)
+        let fromTop = CGFloat(y - w.y) * sy
+        guard isTitleBarDragArea(at: point, pointsFromTop: fromTop, pids: pids) else { return false }
+        let m = LocalMove(id: w.id, offsetX: x - w.x, offsetY: y - w.y, width: w.width, height: w.height)
+        moveLock.lock(); localMove = m; moveLock.unlock()
+        output?.sendRail(RAIL.minMaxInfo(windowID: w.id, maxWidth: g.pixelWidth, maxHeight: g.pixelHeight))
+        output?.sendRail(RAIL.localMoveSize(windowID: w.id, start: true, x: m.offsetX, y: m.offsetY))
+        Log.debug("RemoteApp: local move of window \(w.id) handed to the client")
+        return true
+    }
+
+    /// The button-up after a local move gives the final position (cursor minus the grab offset).
+    private func endLocalMove(_ m: LocalMove, upX: Int, upY: Int) {
+        moveLock.lock()
+        guard localMove?.id == m.id else { moveLock.unlock(); return }
+        localMove = nil
+        moveLock.unlock()
+        let left = upX - m.offsetX, top = upY - m.offsetY
+        DispatchQueue.main.async {
+            self.move(windowID: m.id, left: left, top: top, right: left + m.width, bottom: top + m.height)
+            self.raise(windowID: m.id)
+        }
+        output?.sendRail(RAIL.localMoveSize(windowID: m.id, start: false, x: left, y: top))
+    }
+
+    /// Title bars, empty toolbar space and Safari-style unified toolbars, but not their controls.
+    private func isTitleBarDragArea(at point: CGPoint, pointsFromTop: CGFloat, pids: Set<pid_t>) -> Bool {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
+              let el = hit else { return false }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(el, &pid) == .success, pids.contains(pid) else { return false }
+        func role(_ e: AXUIElement) -> String {
+            var v: CFTypeRef?
+            AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &v)
+            return v as? String ?? ""
+        }
+        let hitRole = role(el)
+        if hitRole == kAXWindowRole as String { return pointsFromTop < 32 }
+        guard [kAXToolbarRole as String, kAXGroupRole as String, "AXTabGroup"].contains(hitRole) else { return false }
+        var e: AXUIElement = el
+        for _ in 0..<6 {
+            if role(e) == kAXToolbarRole as String { return true }
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(e, kAXParentAttribute as CFString, &parent) == .success, let p = parent else { break }
+            e = p as! AXUIElement
         }
         return false
     }

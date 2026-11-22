@@ -60,6 +60,17 @@ public enum RAIL {
         return pdu(.getAppIDResponse, w.bytes)
     }
 
+    public static let moveSizeMove: UInt16 = 0x0009   // RAIL_WMSZ_MOVE
+
+    /// Server Move/Size Start (start: true, x/y = cursor offset from the window's top-left) or
+    /// End (start: false, x/y = the window's final top-left) PDU (MS-RDPERP 2.2.2.7.2-3).
+    public static func localMoveSize(windowID: UInt32, start: Bool, type: UInt16 = moveSizeMove, x: Int, y: Int) -> [UInt8] {
+        var w = ByteWriter()
+        w.u32le(windowID); w.u16le(start ? 1 : 0); w.u16le(type)
+        w.i16le(Int16(clamping: x)); w.i16le(Int16(clamping: y))
+        return pdu(.localMoveSize, w.bytes)
+    }
+
     public static func minMaxInfo(windowID: UInt32, maxWidth: Int, maxHeight: Int) -> [UInt8] {
         var w = ByteWriter()
         w.u32le(windowID)

@@ -358,8 +358,8 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
             case .fastPath(let pdu):
                 guard active else { continue }
                 let events = try FastPathInput.parse(pdu)
-                stateLock.lock(); let inj = input; stateLock.unlock()
-                inj?.handle(events)
+                stateLock.lock(); let inj = input, ra = remoteApp; stateLock.unlock()
+                inj?.handle(ra?.filterInput(events) ?? events)
                 waker.poke()
             case .tpkt(let frame):
                 guard let payload = try X224.payload(ofDataFrame: frame) else { return }
@@ -419,8 +419,8 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
         case .input:
             guard active else { return }
             let events = try SlowPathInput.parse(body)
-            stateLock.lock(); let inj = input; stateLock.unlock()
-            inj?.handle(events)
+            stateLock.lock(); let inj = input, ra = remoteApp; stateLock.unlock()
+            inj?.handle(ra?.filterInput(events) ?? events)
         case .refreshRect:
             stateLock.lock(); egfx?.refresh(); legacy?.refresh(); stateLock.unlock()
         case .suppressOutput:

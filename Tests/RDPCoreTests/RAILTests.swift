@@ -44,6 +44,17 @@ final class RAILTests: XCTestCase {
         XCTAssertEqual(try r.u16le(), 1024)                   // CbBitsColor
     }
 
+    func testLocalMoveSizeLayout() throws {
+        let p = RAIL.localMoveSize(windowID: 7, start: true, x: 120, y: 14)
+        var r = ByteReader(p)
+        XCTAssertEqual(try r.u16le(), 0x0009)                 // TS_RAIL_ORDER_LOCALMOVESIZE
+        XCTAssertEqual(try r.u16le(), 16)                     // orderLength
+        XCTAssertEqual(try r.u32le(), 7)
+        XCTAssertEqual(try r.u16le(), 1)                      // IsMoveSizeStart
+        XCTAssertEqual(try r.u16le(), 9)                      // RAIL_WMSZ_MOVE
+        XCTAssertEqual(try r.i16le(), 120); XCTAssertEqual(try r.i16le(), 14)
+    }
+
     func testDesktopOrder() throws {
         let o = WindowOrders.desktop(arcCompleted: true, active: 7, zOrder: [7, 8])
         var r = ByteReader(o)
