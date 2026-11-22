@@ -5,9 +5,11 @@
 # relevant settings plus a signscope line, as UTF-16LE with a trailing NUL, signed as a detached
 # SHA-256 PKCS#7 message; the signature is prefixed with a 12-byte header and Base64 encoded.
 #
-# Usage (Windows PowerShell):
-#   . .\sign-rdp.ps1
-#   Sign-RdpFile -Path C:\Temp\Safari.rdp -Cert $cert
+# Usage (Windows PowerShell; -ExecutionPolicy Bypass because Windows blocks .ps1 files by default):
+#   powershell -ExecutionPolicy Bypass -File C:\Temp\sign-rdp.ps1 -Path C:\Temp\Safari.rdp
+# The newest "CN=RDPete Publisher" certificate with a private key is used unless -Thumbprint is given.
+
+param([string] $Path, [string] $Thumbprint)
 
 function Sign-RdpFile {
     param([Parameter(Mandatory)] [string] $Path,
@@ -73,4 +75,13 @@ function Sign-RdpFile {
     $out = ($lines -join "`r`n") + "`r`n" + $scope + "`r`n" + 'signature:s:' + [Convert]::ToBase64String($blob) + "`r`n"
     [IO.File]::WriteAllText($Path, $out, [Text.Encoding]::Unicode)
     Write-Host "Signed $Path ($($signNames.Count) settings) with $($Cert.Subject)"
+}
+
+if ($Path) {
+    $cert = Get-ChildItem Cert:\CurrentUser\My, Cert:\LocalMachine\My |
+        Where-Object { $_.HasPrivateKey -and ($(if ($Thumbprint) { $_.Thumbprint -eq $Thumbprint } else { $_.Subject -eq 'CN=RDPete Publisher' })) } |
+        Sort-Object NotBefore | Select-Object -Last 1
+    if (-not $cert) { throw "No signing certificate found (looked for CN=RDPete Publisher with a private key)" }
+    Sign-RdpFile -Path $Path -Cert $cert
+    Write-Host "Certificate thumbprint (for TrustedCertThumbprints): $($cert.Thumbprint)"
 }
