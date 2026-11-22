@@ -122,11 +122,11 @@ final class RemoteAppSession {
         case let .windowMove(id, l, t, r, b):
             // Ends a local move if one is running (keyboard moves end this way).
             moveLock.lock()
-            let wasMoving = localMove?.id == id
-            if wasMoving { localMove = nil }
+            let ending = localMove?.id == id ? localMove : nil
+            if ending != nil { localMove = nil }
             moveLock.unlock()
             DispatchQueue.main.async { self.move(windowID: id, left: l, top: t, right: r, bottom: b) }
-            if wasMoving { output?.sendRail(RAIL.localMoveSize(windowID: id, start: false, x: l, y: t)) }
+            if let m = ending { output?.sendRail(RAIL.localMoveSize(windowID: id, start: false, type: m.type, x: l, y: t)) }
         case .sysmenu:
             break
         case .getAppID(let id):
@@ -448,7 +448,14 @@ final class RemoteAppSession {
 
     /// A title-bar drag handed to the client: it moves its window locally at full speed and sends
     /// the button-up when done, so the Mac window moves once instead of in 10 Hz steps.
-    private struct LocalMove { var id: UInt32; var offsetX: Int; var offsetY: Int; var width: Int; var height: Int }
+    /// A title-bar drag (type RAIL_WMSZ_MOVE) or an edge/corner resize (RAIL_WMSZ_LEFT...BOTTOMRIGHT).
+    private struct LocalMove {
+        var id: UInt32; var type: UInt16
+        var offsetX: Int; var offsetY: Int; var x: Int; var y: Int; var width: Int; var height: Int
+        var isResize: Bool { type != RAIL.moveSizeMove }
+    }
+    /// Width of the invisible resize band inside each window edge, in pixels.
+    private static let resizeBand = 6
     private let moveLock = NSLock()
     private var localMove: LocalMove?
 
@@ -461,7 +468,15 @@ final class RemoteAppSession {
             let down = flags & InputEvent.ptrDown != 0
             moveLock.lock(); let current = localMove; moveLock.unlock()
             if let m = current {
-                if !down { endLocalMove(m, upX: Int(x), upY: Int(y)) }
+                if !down {
+                    if m.isResize {
+                        // The client follows the button-up with a Client Window Move PDU giving the new
+                        // size; end the resize then, or with the old frame if it never arrives.
+                        queue.asyncAfter(deadline: .now() + 1) { self.abandonLocalMove(m) }
+                    } else {
+                        endLocalMove(m, upX: Int(x), upY: Int(y))
+                    }
+                }
                 continue                                    // the client owns the drag
             }
             if down, beginLocalMove(x: Int(x), y: Int(y)) { continue }
@@ -483,13 +498,65 @@ final class RemoteAppSession {
         let sx = db.width / CGFloat(max(1, g.pixelWidth)), sy = db.height / CGFloat(max(1, g.pixelHeight))
         let point = CGPoint(x: db.minX + CGFloat(x) * sx, y: db.minY + CGFloat(y) * sy)
         let fromTop = CGFloat(y - w.y) * sy
-        guard isTitleBarDragArea(at: point, pointsFromTop: fromTop, pids: pids) else { return false }
-        let m = LocalMove(id: w.id, offsetX: x - w.x, offsetY: y - w.y, width: w.width, height: w.height)
+        var m = LocalMove(id: w.id, type: RAIL.moveSizeMove, offsetX: x - w.x, offsetY: y - w.y,
+                          x: w.x, y: w.y, width: w.width, height: w.height)
+        if let edge = resizeEdge(w, x: x, y: y), isResizable(w.id, pids: pids) {
+            m.type = edge
+        } else if !isTitleBarDragArea(at: point, pointsFromTop: fromTop, pids: pids) {
+            return false
+        }
         moveLock.lock(); localMove = m; moveLock.unlock()
         output?.sendRail(RAIL.minMaxInfo(windowID: w.id, maxWidth: g.pixelWidth, maxHeight: g.pixelHeight))
-        output?.sendRail(RAIL.localMoveSize(windowID: w.id, start: true, x: m.offsetX, y: m.offsetY))
-        Log.debug("RemoteApp: local move of window \(w.id) handed to the client")
+        // A move gives the grab offset; a resize gives the button-down position.
+        output?.sendRail(RAIL.localMoveSize(windowID: w.id, start: true, type: m.type,
+                                            x: m.isResize ? x : m.offsetX, y: m.isResize ? y : m.offsetY))
+        Log.debug("RemoteApp: local \(m.isResize ? "resize (\(m.type))" : "move") of window \(w.id) handed to the client")
         return true
+    }
+
+    /// RAIL_WMSZ_* for a press in the resize band, corners first.
+    private func resizeEdge(_ w: WindowOrders.Window, x: Int, y: Int) -> UInt16? {
+        let b = RemoteAppSession.resizeBand, corner = b * 3
+        let left = x - w.x < b, right = w.x + w.width - x <= b
+        let top = y - w.y < b, bottom = w.y + w.height - y <= b
+        let nearLeft = x - w.x < corner, nearRight = w.x + w.width - x <= corner
+        let nearTop = y - w.y < corner, nearBottom = w.y + w.height - y <= corner
+        switch true {
+        case (top && nearLeft) || (left && nearTop): return 4          // TOPLEFT
+        case (top && nearRight) || (right && nearTop): return 5        // TOPRIGHT
+        case (bottom && nearLeft) || (left && nearBottom): return 7    // BOTTOMLEFT
+        case (bottom && nearRight) || (right && nearBottom): return 8  // BOTTOMRIGHT
+        case left: return 1
+        case right: return 2
+        case top: return 3
+        case bottom: return 6
+        default: return nil
+        }
+    }
+
+    /// Whether the Mac lets this window be resized (its size attribute is settable).
+    private func isResizable(_ id: UInt32, pids: Set<pid_t>) -> Bool {
+        for pid in pids {
+            var v: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &v) == .success,
+                  let windows = v as? [AXUIElement] else { continue }
+            for w in windows {
+                var wid: CGWindowID = 0
+                guard _AXUIElementGetWindow(w, &wid) == .success, wid == id else { continue }
+                var settable: DarwinBoolean = false
+                return AXUIElementIsAttributeSettable(w, kAXSizeAttribute as CFString, &settable) == .success && settable.boolValue
+            }
+        }
+        return false
+    }
+
+    /// A resize whose Client Window Move PDU never came: end it with the window's old frame.
+    private func abandonLocalMove(_ m: LocalMove) {
+        moveLock.lock()
+        guard localMove?.id == m.id, localMove?.type == m.type else { moveLock.unlock(); return }
+        localMove = nil
+        moveLock.unlock()
+        output?.sendRail(RAIL.localMoveSize(windowID: m.id, start: false, type: m.type, x: m.x, y: m.y))
     }
 
     /// The button-up after a local move gives the final position (cursor minus the grab offset).
