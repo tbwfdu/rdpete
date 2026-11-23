@@ -130,6 +130,9 @@ final class EGFXGraphics {
     var onAudio: ((CMSampleBuffer) -> Void)?
     /// Frame flow counters for the debug summary every 2 s (captured, acknowledged).
     private var framesCaptured = 0, framesAcked = 0
+    /// Bytes of non-H.264 frame data before and after compression, for the same summary.
+    private var bytesRaw = 0, bytesEncoded = 0
+    private let usePlanar: Bool
     private var lastStats = (captured: 0, sent: UInt64(0), acked: 0)
     private var statsTimer: DispatchSourceTimer?
 
@@ -144,13 +147,16 @@ final class EGFXGraphics {
             let c = self.framesCaptured, s = self.framesSent, a = self.framesAcked, p = self.pacing
             let last = self.lastStats
             self.lastStats = (c, s, a)
+            let raw = self.bytesRaw, enc = self.bytesEncoded
+            self.bytesRaw = 0; self.bytesEncoded = 0
             self.lock.unlock()
             let stuck = p.inFlight >= p.maxInFlight && !p.ackSuspended && a == last.acked
             guard c != last.captured || s != last.sent || a != last.acked || stuck else { return }
             Log.debug("EGFX: in 2 s captured \(c - last.captured), sent \(s - last.sent), acknowledged \(a - last.acked); " +
                       "in flight \(p.inFlight)/\(p.maxInFlight)\(p.ackSuspended ? ", acks suspended" : "")" +
                       "\(p.pending != nil ? ", a frame waiting" : "")\(p.suppressed ? ", output suppressed" : "")" +
-                      "\(stuck ? ", STALLED waiting for the client" : "")")
+                      "\(stuck ? ", STALLED waiting for the client" : "")" +
+                      (raw > 0 ? "; \(enc / 1024) KB sent for \(raw / 1024) KB of pixels" : ""))
         }
         t.resume()
         statsTimer = t
@@ -158,6 +164,7 @@ final class EGFXGraphics {
 
     init(output: GraphicsOutput, channelID: UInt32, geometry: SessionGeometry, display: DisplayManager?, railMode: Bool = false) {
         self.railMode = railMode
+        usePlanar = output.config.planar
         self.output = output
         self.channelID = channelID
         self.geometry = geometry
@@ -204,7 +211,7 @@ final class EGFXGraphics {
         useAVC = sel.avc420
         confirmedVersion = sel.capSet.version
         confirmedFlags = sel.capSet.flags
-        codecName = useAVC ? "H.264 (AVC420)" : "uncompressed"
+        codecName = useAVC ? "H.264 (AVC420)" : usePlanar ? "planar" : "uncompressed"
         let unscalable = railMode && (railScale.x != 1 || railScale.y != 1) && !clientScalesWindows
         lock.unlock()
         if unscalable {
@@ -264,7 +271,7 @@ final class EGFXGraphics {
                 }
             } catch {
                 Log.error("H.264 unavailable (\(error)); falling back to uncompressed")
-                lock.lock(); useAVC = false; codecName = "uncompressed"; lock.unlock()
+                lock.lock(); useAVC = false; codecName = usePlanar ? "planar" : "uncompressed"; lock.unlock()
             }
         }
         let format = enc != nil ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_32BGRA
@@ -485,10 +492,26 @@ final class EGFXGraphics {
         let sid = surfaceID
         lock.unlock()
         var pdus = [EGFX.startFrame(id: fid)]
-        for r in rects {
-            let rect = EGFX.Rect(left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h)
-            pdus.append(EGFX.wireToSurface1(surface: sid, codec: .uncompressed, rect: rect, bitmap: r.pixels))
+        let planar = usePlanar
+        var bitmaps = [[UInt8]](repeating: [], count: rects.count)
+        if planar {
+            bitmaps.withUnsafeMutableBufferPointer { out in
+                DispatchQueue.concurrentPerform(iterations: rects.count) { i in
+                    let r = rects[i]
+                    out[i] = r.pixels.withUnsafeBufferPointer {
+                        Planar.encode(bgra: $0.baseAddress!, width: r.w, height: r.h, stride: r.w * 4)
+                    }
+                }
+            }
         }
+        var raw = 0, sent = 0
+        for (i, r) in rects.enumerated() {
+            let rect = EGFX.Rect(left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h)
+            let bitmap = planar ? bitmaps[i] : r.pixels
+            raw += r.pixels.count; sent += bitmap.count
+            pdus.append(EGFX.wireToSurface1(surface: sid, codec: planar ? .planar : .uncompressed, rect: rect, bitmap: bitmap))
+        }
+        lock.lock(); bytesRaw += raw; bytesEncoded += sent; lock.unlock()
         sendLock.lock()
         lock.lock(); let g = geometry; lock.unlock()
         pdus += windowCopies(from: sid, geometry: g)

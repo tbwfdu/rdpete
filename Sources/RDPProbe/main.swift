@@ -407,6 +407,7 @@ var decoder: H264Decoder?
 var resized = false
 var resizeAt: Int = 10
 var bytesH264 = 0
+var bytesPlanar = 0
 let started = Date()
 
 func sendDVCData(_ id: UInt32, _ msg: [UInt8]) throws {
@@ -471,6 +472,9 @@ func handleEGFX(_ message: [UInt8]) throws {
                 if let img = decoder?.decode(annexB) { lastImage = img; framesDecoded += 1 }
             } else if codec == 0x0000 {
                 canvas?.blit(data, x: l, y: tp, width: rt - l, height: bt - tp)
+            } else if codec == 0x000A {
+                bytesPlanar += data.count
+                canvas?.blit(try Planar.decode(data, width: rt - l, height: bt - tp), x: l, y: tp, width: rt - l, height: bt - tp)
             }
         case 0x0015:
             _ = try b.u16le()
@@ -487,7 +491,7 @@ func handleEGFX(_ message: [UInt8]) throws {
         case 0x000C:
             let fid = try b.u32le()
             framesReceived += 1
-            if codecs.contains(0x0000), let c = canvas { lastImage = c.image(); framesDecoded += 1 }
+            if codecs.contains(0x0000) || codecs.contains(0x000A), let c = canvas { lastImage = c.image(); framesDecoded += 1 }
             var ack = ByteWriter(); ack.u32le(0); ack.u32le(fid); ack.u32le(UInt32(framesReceived))
             try sendDVCData(egfxID!, egfxPDU(0x000D, ack.bytes))
         default:
@@ -755,7 +759,8 @@ while !finished() {
 
 let elapsed = Date().timeIntervalSince(started)
 step("received \(framesReceived) frames, decoded \(framesDecoded), codecs \(codecs.map { String(format: "0x%04X", $0) }), " +
-     String(format: "%.1f fps, %.2f Mbit/s H.264", Double(framesReceived) / elapsed, Double(bytesH264) * 8 / elapsed / 1e6))
+     String(format: "%.1f fps, %.2f Mbit/s H.264", Double(framesReceived) / elapsed, Double(bytesH264) * 8 / elapsed / 1e6) +
+     (bytesPlanar > 0 ? ", \(bytesPlanar / 1024) KB planar" : ""))
 if pointerUpdates > 0 { step("pointer updates: \(pointerUpdates)") }
 if opts.remoteApp != nil {
     for (id, win) in railWindows.sorted(by: { $0.key < $1.key }) {

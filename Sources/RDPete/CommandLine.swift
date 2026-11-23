@@ -42,6 +42,7 @@ struct CommandLineOptions {
       --bitrate <mbps>        H.264 bitrate (default 25)
       --profile <p>           baseline | main | high
       --no-h264               send uncompressed frames instead of H.264
+      --no-planar             send raw pixels instead of planar compression when not using H.264
       --no-audio              disable audio redirection
       --no-clipboard          disable clipboard sharing
       --publish-app <app>     show only this app (bundle ID or name) instead of the desktop
@@ -105,6 +106,7 @@ struct CommandLineOptions {
             case "--bitrate": let v = Double(next()) ?? 25; o.overrides.append { $0.bitrateMbps = max(1, v) }
             case "--profile": let v = H264Profile(rawValue: next()) ?? .high; o.overrides.append { $0.h264Profile = v }
             case "--no-h264": o.overrides.append { $0.h264 = false }
+            case "--no-planar": o.overrides.append { $0.planar = false }
             case "--no-audio": o.overrides.append { $0.audio = false }
             case "--no-clipboard": o.overrides.append { $0.clipboard = false }
             case "--test-pattern": o.overrides.append { $0.testPattern = true }

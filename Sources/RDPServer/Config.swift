@@ -59,6 +59,8 @@ public struct ServerConfig: Codable, Equatable, Sendable {
     public var fps: Int = 60
     public var bitrateMbps: Double = 25
     public var h264: Bool = true
+    /// Lossless planar compression for frames not sent as H.264 (off sends raw pixels).
+    public var planar: Bool = true
     public var h264Profile: H264Profile = .high
     public var maxFramesInFlight: Int = 3
     public var audio: Bool = true
@@ -120,6 +122,7 @@ public struct ServerConfig: Codable, Equatable, Sendable {
         displayMode = v(.displayMode, displayMode); mirrorDisplayID = v(.mirrorDisplayID, mirrorDisplayID)
         hidpi = v(.hidpi, hidpi); maxWidth = v(.maxWidth, maxWidth); maxHeight = v(.maxHeight, maxHeight)
         fps = v(.fps, fps); bitrateMbps = v(.bitrateMbps, bitrateMbps); h264 = v(.h264, h264)
+        planar = v(.planar, planar)
         h264Profile = v(.h264Profile, h264Profile); maxFramesInFlight = v(.maxFramesInFlight, maxFramesInFlight)
         audio = v(.audio, audio); clipboard = v(.clipboard, clipboard)
         modifierMapping = v(.modifierMapping, modifierMapping); preventSleep = v(.preventSleep, preventSleep)
