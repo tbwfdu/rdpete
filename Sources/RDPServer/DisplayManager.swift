@@ -11,10 +11,23 @@ public struct SessionGeometry: Equatable, CustomStringConvertible {
 
     public var description: String { "\(pixelWidth)x\(pixelHeight)\(scale > 1 ? " @\(scale)x" : "")" }
 
+    /// Largest frame the H.264 encoder takes.
+    public static let h264Limit = 4096
+    /// Largest virtual display RDPete creates.
+    public static let displayLimit = 8192
+
+    /// Too big for H.264: the session is sent with an uncompressed codec instead.
+    public var exceedsH264: Bool { pixelWidth > Self.h264Limit || pixelHeight > Self.h264Limit }
+
     /// Fits a client's requested size into the configured limits and encoder constraints.
-    public static func fit(width: Int, height: Int, clientScalePercent: UInt32, config: ServerConfig) -> SessionGeometry {
+    /// RemoteApp sessions are not capped for H.264: clients place windows and report the mouse in
+    /// their own desktop's pixels, so the session must match it (Windows App on a Retina Mac asks
+    /// for 7680x2160 and turns H.264 off for RemoteApp anyway). Larger sessions go uncompressed.
+    public static func fit(width: Int, height: Int, clientScalePercent: UInt32, config: ServerConfig,
+                           remoteApp: Bool = false) -> SessionGeometry {
         var w = max(640, width), h = max(480, height)
-        let maxW = min(config.maxWidth, 4096), maxH = min(config.maxHeight, 4096)
+        let maxW = remoteApp ? displayLimit : min(config.maxWidth, h264Limit)
+        let maxH = remoteApp ? displayLimit : min(config.maxHeight, h264Limit)
         if w > maxW || h > maxH {
             let f = min(Double(maxW) / Double(w), Double(maxH) / Double(h))
             w = Int(Double(w) * f); h = Int(Double(h) * f)

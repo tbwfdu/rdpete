@@ -166,7 +166,9 @@ final class EGFXGraphics {
     private func capsAdvertised(_ sets: [EGFX.CapSet]) {
         let versions = sets.map { String(format: "0x%08X/0x%X", $0.version, $0.flags) }.joined(separator: " ")
         Log.info("EGFX client capabilities: \(versions)")
-        guard let out = output, let sel = EGFX.select(sets, allowAVC: out.config.h264) else {
+        lock.lock(); let tooBig = geometry.exceedsH264; lock.unlock()
+        if tooBig { Log.info("EGFX: session \(geometry) is larger than H.264 allows; using uncompressed frames") }
+        guard let out = output, let sel = EGFX.select(sets, allowAVC: out.config.h264 && !tooBig) else {
             Log.error("EGFX: no supported capability version")
             output?.graphicsFailed("no supported graphics pipeline version")
             return
@@ -289,9 +291,13 @@ final class EGFXGraphics {
         control.async {
             self.lock.lock()
             let running = self.phase == .running
-            let current = self.geometry
+            let current = self.geometry, avc = self.useAVC
             self.lock.unlock()
             guard running, requested != current else { return }
+            if avc && requested.exceedsH264 {
+                Log.warning("resize to \(requested) ignored: larger than H.264 allows")
+                return
+            }
             self.stopSource()
             var g = requested
             if let d = self.display {

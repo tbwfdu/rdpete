@@ -340,7 +340,8 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
 
     private func prepareDisplay() throws {
         let req = clientData.primaryMonitorSize
-        let fit = SessionGeometry.fit(width: req.width, height: req.height, clientScalePercent: clientData.effectiveScaleFactor, config: config)
+        let fit = SessionGeometry.fit(width: req.width, height: req.height, clientScalePercent: clientData.effectiveScaleFactor,
+                                      config: config, remoteApp: wantsRemoteAppSize)
         if config.testPattern {
             geometry = fit
         } else {
@@ -713,7 +714,7 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
     private func scheduleResize(_ monitors: [DisplayControl.Monitor]) {
         guard let m = monitors.first(where: { $0.primary }) ?? monitors.first else { return }
         let scale = m.desktopScale >= 100 ? m.desktopScale : clientData.effectiveScaleFactor
-        let g = SessionGeometry.fit(width: m.width, height: m.height, clientScalePercent: scale, config: config)
+        let g = SessionGeometry.fit(width: m.width, height: m.height, clientScalePercent: scale, config: config, remoteApp: isRemoteApp)
         resizeWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -726,6 +727,9 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
     }
 
     /// RemoteApp is used when the client asked for it, supports it, and opened the rail channel.
+    /// Sizing happens before the client's capabilities arrive, so go by what it asked for.
+    private var wantsRemoteAppSize: Bool { clientWantsRemoteApp && channelIDByName[RAIL.channelName] != nil }
+
     private var isRemoteApp: Bool {
         clientWantsRemoteApp && clientCaps.supportsRemoteApp && channelIDByName[RAIL.channelName] != nil
     }
