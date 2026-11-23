@@ -49,7 +49,9 @@ final class RemoteAppSession {
     private let firstApp = DispatchSemaphore(value: 0)
     private var stopped = false
     private var menuStrip: (width: Int, height: Int, pid: pid_t, title: String)?
-    /// The client's work area; the menu strip sits at its top-left (below a Mac client's menu bar).
+    /// The client's work area (logged; a Mac client's starts below its own menu bar). The menu
+    /// strip still sits at 0,0: a RemoteApp window shows the screen at its own position, and the
+    /// Mac menu bar is at the top.
     private var workArea: (left: Int, top: Int, right: Int, bottom: Int)?
     private var lastMenuScan = Date.distantPast
     private var pendingIcons: [[UInt8]] = []
@@ -267,7 +269,11 @@ final class RemoteAppSession {
                                            title: title.isEmpty ? appName : title,
                                            x: x, y: y, width: w, height: h, isPopup: popup))
         }
-        if !debug.contains("no-popup"), let strip = menuStripWindow(frontPID: list.lazy.compactMap { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value }.first { pids.contains($0) }) {
+        let frontPID = list.lazy.compactMap { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value }.first { pids.contains($0) }
+        if !debug.contains("no-popup"), var strip = menuStripWindow(frontPID: frontPID) {
+            // Owned by the app's main window, like a real menu: Windows App centres an ownerless
+            // popup over the app window as if it were a dialog.
+            strip.owner = frontPID.flatMap { mainByPID[$0] } ?? 0
             out.insert(strip, at: 0)
         }
         return out
@@ -281,8 +287,8 @@ final class RemoteAppSession {
             menuStrip = scanMenuBar(pid: pid)
         }
         guard let m = menuStrip else { return nil }
-        return WindowOrders.Window(id: RemoteAppSession.menuStripID, title: m.title, x: max(0, workArea?.left ?? 0),
-                                   y: max(0, workArea?.top ?? 0), width: m.width, height: m.height, isPopup: true)
+        return WindowOrders.Window(id: RemoteAppSession.menuStripID, title: m.title, x: 0,
+                                   y: 0, width: m.width, height: m.height, isPopup: true)
     }
 
     private func scanMenuBar(pid: pid_t) -> (width: Int, height: Int, pid: pid_t, title: String)? {
