@@ -63,6 +63,13 @@ final class EGFXGraphics {
     private var railWindows: [RailWindow] = []
     private var windowSurfaces: [UInt32: (surface: UInt16, width: Int, height: Int)] = [:]
     private var nextWindowSurface: UInt16 = 0x0100
+    /// RemoteApp: client desktop size over session size. Windows are stretched by this much on the
+    /// client when the session is smaller than the client's desktop (it is capped for H.264).
+    private var railScale = (x: 1.0, y: 1.0)
+    private var confirmedVersion: UInt32 = 0
+    func setRailScale(x: Double, y: Double) {
+        lock.lock(); railScale = (x, y); lock.unlock()
+    }
     /// RemoteApp: stop refreshing window surfaces, so a closing window keeps its last image.
     private var railFrozen = false
     /// The last frame before the freeze: the base of the "closing" overlay.
@@ -153,8 +160,13 @@ final class EGFXGraphics {
         }
         lock.lock()
         useAVC = sel.avc420
+        confirmedVersion = sel.capSet.version
         codecName = useAVC ? "H.264 (AVC420)" : "uncompressed"
+        let unscalable = railMode && (railScale.x != 1 || railScale.y != 1) && sel.capSet.version < EGFX.version107
         lock.unlock()
+        if unscalable {
+            Log.warning("RemoteApp: the client cannot stretch windows (needs graphics pipeline 10.7); window content will be the wrong size")
+        }
         Log.info(String(format: "EGFX: confirmed version 0x%08X, codec %@", sel.capSet.version, codecName))
         send([EGFX.capsConfirm(sel.capSet)])
         control.async { self.startPipeline() }
@@ -455,6 +467,7 @@ final class EGFXGraphics {
         let running = phase == .running
         let sid = surfaceID
         let g = geometry
+        let scale = railScale, scaled = confirmedVersion >= EGFX.version107 && (railScale.x != 1 || railScale.y != 1)
         lock.unlock()
         guard changed, running else { return }
 
@@ -470,7 +483,14 @@ final class EGFXGraphics {
             nextWindowSurface = nextWindowSurface == 0xFFF0 ? 0x0100 : nextWindowSurface + 1
             windowSurfaces[w.id] = (surf, w.width, w.height)
             pdus.append(EGFX.createSurface(id: surf, width: w.width, height: w.height))
-            pdus.append(EGFX.mapSurfaceToWindow(id: surf, windowID: UInt64(w.id), width: w.width, height: w.height))
+            if scaled {
+                // Same rounding as the window orders (RemoteAppSession.forClient).
+                let tw = Int((Double(w.width) * scale.x).rounded()), th = Int((Double(w.height) * scale.y).rounded())
+                pdus.append(EGFX.mapSurfaceToScaledWindow(id: surf, windowID: UInt64(w.id), width: w.width, height: w.height,
+                                                          targetWidth: tw, targetHeight: th))
+            } else {
+                pdus.append(EGFX.mapSurfaceToWindow(id: surf, windowID: UInt64(w.id), width: w.width, height: w.height))
+            }
         }
         // A copy-only frame so new or moved windows show their content immediately.
         lock.lock()

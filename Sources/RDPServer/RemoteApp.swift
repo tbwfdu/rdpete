@@ -80,6 +80,24 @@ final class RemoteAppSession {
     /// already has a menu bar of its own.
     var showMenuStrip = true
 
+    /// Client desktop size over session size. Windows App on a Retina Mac works in its full pixel
+    /// size (7680x2160, say) even when the session is capped smaller, so window positions go out
+    /// multiplied by this and client coordinates (mouse, window moves) come back divided by it.
+    /// Set before `begin()`.
+    var clientScale = (x: 1.0, y: 1.0)
+
+    private func cx(_ v: Int) -> Int { Int((Double(v) * clientScale.x).rounded()) }
+    private func cy(_ v: Int) -> Int { Int((Double(v) * clientScale.y).rounded()) }
+    private func sx(_ v: Int) -> Int { Int((Double(v) / clientScale.x).rounded()) }
+    private func sy(_ v: Int) -> Int { Int((Double(v) / clientScale.y).rounded()) }
+
+    /// A window in client coordinates.
+    private func forClient(_ w: WindowOrders.Window) -> WindowOrders.Window {
+        var c = w
+        c.x = cx(w.x); c.y = cy(w.y); c.width = cx(w.width); c.height = cy(w.height)
+        return c
+    }
+
     var bundleIDs: [String] { queue.sync { Array(publishers.keys) } }
 
     /// Blocks until the client's first program is running (or the timeout passes).
@@ -146,7 +164,8 @@ final class RemoteAppSession {
             let ending = localMove?.id == id ? localMove : nil
             if ending != nil { localMove = nil }
             moveLock.unlock()
-            DispatchQueue.main.async { self.move(windowID: id, left: l, top: t, right: r, bottom: b) }
+            let (ml, mt, mr, mb) = (sx(l), sy(t), sx(r), sy(b))
+            DispatchQueue.main.async { self.move(windowID: id, left: ml, top: mt, right: mr, bottom: mb) }
             if let m = ending { output?.sendRail(RAIL.localMoveSize(windowID: id, start: false, type: m.type, x: l, y: t)) }
         case .sysmenu:
             break
@@ -386,13 +405,13 @@ final class RemoteAppSession {
         for w in windows {
             if let old = known[w.id] {
                 if old != w {
-                    orders.append(WindowOrders.window(w, isNew: false))
+                    orders.append(WindowOrders.window(forClient(w), isNew: false))
                     if old.x != w.x || old.y != w.y || old.width != w.width || old.height != w.height {
                         Log.debug("RemoteApp: window \(w.id) now \(w.width)x\(w.height) at \(w.x),\(w.y)")
                     }
                 }
             } else {
-                orders.append(WindowOrders.window(w, isNew: true))
+                orders.append(WindowOrders.window(forClient(w), isNew: true))
                 if !w.isPopup, !iconSent.contains(w.id), iconCaches > 0, iconCacheEntries > 0, let icon = iconOrders(for: w.id) {
                     pendingIcons += icon          // sent in their own batch on the next tick
                     iconSent.insert(w.id)
@@ -500,6 +519,16 @@ final class RemoteAppSession {
 
     /// Runs on the reader thread for every input batch. Returns the events the Mac should receive.
     func filterInput(_ events: [InputEvent]) -> [InputEvent] {
+        var events = events
+        if clientScale.x != 1 || clientScale.y != 1 {
+            events = events.map { e in
+                switch e {
+                case let .mouse(f, x, y): return .mouse(flags: f, x: UInt16(clamping: sx(Int(x))), y: UInt16(clamping: sy(Int(y))))
+                case let .mouseX(f, x, y): return .mouseX(flags: f, x: UInt16(clamping: sx(Int(x))), y: UInt16(clamping: sy(Int(y))))
+                default: return e
+                }
+            }
+        }
         guard !debug.contains("no-localmove") else { return events }
         var out: [InputEvent] = []
         for e in events {
@@ -546,10 +575,10 @@ final class RemoteAppSession {
             return false
         }
         moveLock.lock(); localMove = m; moveLock.unlock()
-        output?.sendRail(RAIL.minMaxInfo(windowID: w.id, maxWidth: g.pixelWidth, maxHeight: g.pixelHeight))
+        output?.sendRail(RAIL.minMaxInfo(windowID: w.id, maxWidth: cx(g.pixelWidth), maxHeight: cy(g.pixelHeight)))
         // A move gives the grab offset; a resize gives the button-down position.
         output?.sendRail(RAIL.localMoveSize(windowID: w.id, start: true, type: m.type,
-                                            x: m.isResize ? x : m.offsetX, y: m.isResize ? y : m.offsetY))
+                                            x: cx(m.isResize ? x : m.offsetX), y: cy(m.isResize ? y : m.offsetY)))
         Log.debug("RemoteApp: local \(m.isResize ? "resize (\(m.type))" : "move") of window \(w.id) handed to the client")
         return true
     }
@@ -596,7 +625,7 @@ final class RemoteAppSession {
         guard localMove?.id == m.id, localMove?.type == m.type else { moveLock.unlock(); return }
         localMove = nil
         moveLock.unlock()
-        output?.sendRail(RAIL.localMoveSize(windowID: m.id, start: false, type: m.type, x: m.x, y: m.y))
+        output?.sendRail(RAIL.localMoveSize(windowID: m.id, start: false, type: m.type, x: cx(m.x), y: cy(m.y)))
     }
 
     /// The button-up after a local move gives the final position (cursor minus the grab offset).
@@ -610,7 +639,7 @@ final class RemoteAppSession {
             self.move(windowID: m.id, left: left, top: top, right: left + m.width, bottom: top + m.height)
             self.raise(windowID: m.id)
         }
-        output?.sendRail(RAIL.localMoveSize(windowID: m.id, start: false, x: left, y: top))
+        output?.sendRail(RAIL.localMoveSize(windowID: m.id, start: false, x: cx(left), y: cy(top)))
     }
 
     /// Title bars, empty toolbar space and Safari-style unified toolbars, but not their controls.

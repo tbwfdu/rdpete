@@ -473,6 +473,12 @@ func handleEGFX(_ message: [UInt8]) throws {
             _ = try b.u16le()
             let wid = try b.u64le()
             surfaceWindowMaps[wid] = (Int(try b.u32le()), Int(try b.u32le()))
+        case 0x0018:
+            _ = try b.u16le()
+            let wid = try b.u64le()
+            let mw = Int(try b.u32le()), mh = Int(try b.u32le()), tw = Int(try b.u32le()), th = Int(try b.u32le())
+            surfaceWindowMaps[wid] = (mw, mh)
+            step(String(format: "window 0x%llX surface %dx%d stretched to %dx%d", wid, mw, mh, tw, th))
         case 0x0005:
             surfaceCopies += 1
         case 0x000C:

@@ -12,6 +12,7 @@ public enum EGFX {
         case frameAcknowledge = 0x000D, resetGraphics = 0x000E, mapSurfaceToOutput = 0x000F
         case cacheImportOffer = 0x0010, cacheImportReply = 0x0011, capsAdvertise = 0x0012
         case capsConfirm = 0x0013, mapSurfaceToWindow = 0x0015, qoeFrameAcknowledge = 0x0016
+        case mapSurfaceToScaledWindow = 0x0018
     }
 
     public enum Codec: UInt16 {
@@ -218,6 +219,15 @@ public enum EGFX {
         var w = ByteWriter()
         w.u16le(id); w.u64le(windowID); w.u32le(UInt32(width)); w.u32le(UInt32(height))
         return pdu(.mapSurfaceToWindow, w.bytes)
+    }
+
+    /// Maps a surface to a RemoteApp window, stretched to `targetWidth` x `targetHeight` (10.7 and later).
+    public static func mapSurfaceToScaledWindow(id: UInt16, windowID: UInt64, width: Int, height: Int,
+                                                targetWidth: Int, targetHeight: Int) -> [UInt8] {
+        var w = ByteWriter()
+        w.u16le(id); w.u64le(windowID)
+        w.u32le(UInt32(width)); w.u32le(UInt32(height)); w.u32le(UInt32(targetWidth)); w.u32le(UInt32(targetHeight))
+        return pdu(.mapSurfaceToScaledWindow, w.bytes)
     }
 
     /// Client-side copy of a rectangle between surfaces.

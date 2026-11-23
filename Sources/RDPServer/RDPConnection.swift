@@ -75,6 +75,8 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
     private var clientWantsRemoteApp = false
     private var remoteApp: RemoteAppSession?
     private var lastRailWindows: [EGFXGraphics.RailWindow] = []
+    /// RemoteApp: client desktop over session size (see configureRailScale).
+    private var railScale = (x: 1.0, y: 1.0)
 
     init(transport: Transport, server: RDPServer, config: ServerConfig, identity: ServerIdentity, credentials: CredentialStore) {
         self.transport = transport
@@ -485,6 +487,7 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
         if config.testPattern && isRemoteApp {
             let ra = RemoteAppSession(output: self, displayID: 0, geometry: g, testMode: true)
             ra.iconCaches = clientCaps.iconCaches; ra.iconCacheEntries = clientCaps.iconCacheEntries
+            configureRailScale(ra, geometry: g)
             stateLock.lock(); remoteApp = ra; stateLock.unlock()
             ra.begin()
         }
@@ -520,6 +523,20 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
         server?.connectionUpdated(self)
     }
 
+    /// RemoteApp clients place windows and report the mouse in their own desktop's pixels. When the
+    /// session is smaller (capped for H.264), scale between the two, if the client can stretch
+    /// window surfaces.
+    private func configureRailScale(_ ra: RemoteAppSession, geometry g: SessionGeometry) {
+        let cw = Int(clientData.desktopWidth), ch = Int(clientData.desktopHeight)
+        guard cw > g.pixelWidth + 1 || ch > g.pixelHeight + 1 else { return }
+        let kx = Double(cw) / Double(g.pixelWidth), ky = Double(ch) / Double(g.pixelHeight)
+        ra.clientScale = (kx, ky)
+        stateLock.lock(); railScale = (kx, ky); let e = egfx; stateLock.unlock()
+        e?.setRailScale(x: kx, y: ky)
+        Log.info("RemoteApp: client desktop \(cw)x\(ch), session \(g): windows scaled " +
+                 String(format: "%.2fx%.2f", kx, ky))
+    }
+
     /// Privacy curtain, local-input lock, console-lock tracking and the published app.
     private func startPrivacyAndApp(display d: DisplayManager) {
         let excluded: Set<CGDirectDisplayID> = config.displayMode == .mirror ? [] : [d.displayID]
@@ -530,6 +547,7 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
             let ra = RemoteAppSession(output: self, displayID: d.displayID, geometry: geometry ?? d.geometry, testMode: false)
             ra.iconCaches = clientCaps.iconCaches; ra.iconCacheEntries = clientCaps.iconCacheEntries
             ra.showMenuStrip = !clientCaps.isMac
+            configureRailScale(ra, geometry: geometry ?? d.geometry)
             stateLock.lock(); remoteApp = ra; stateLock.unlock()
             ra.begin()
         }
@@ -654,6 +672,7 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
             Log.info("drdynvc: opened \(name)")
             if channelID == egfxChannel, let g = geometry {
                 let e = EGFXGraphics(output: self, channelID: channelID, geometry: g, display: display, railMode: isRemoteApp)
+                e.setRailScale(x: railScale.x, y: railScale.y)
                 stateLock.lock()
                 let a = audio
                 e.onAudio = { sb in a?.push(sb) }
