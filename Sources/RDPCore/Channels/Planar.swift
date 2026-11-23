@@ -39,7 +39,7 @@ public enum Planar {
     public static let maxTile = 64
 
     /// Run-length encodes one scanline of (delta-coded) plane values (MS-RDPEGDI 2.2.2.5.1.1).
-    /// Each segment is a control byte (run length << 4 | raw count), the raw bytes, then a run
+    /// Each segment is a control byte (raw count << 4 | run length), the raw bytes, then a run
     /// repeating the last value written; run fields 1 and 2 mean runs of 16+ and 32+ with no raw bytes.
     static func encodeScanline(_ v: [UInt8], into out: inout [UInt8]) {
         let n = v.count
@@ -51,8 +51,7 @@ public enum Planar {
             var r = 1
             while x + r < n && v[x + r] == c { r += 1 }
             let pending = x - rawStart
-            // A scanline always starts with a raw byte: Windows App closes the graphics channel
-            // on a run with no raw byte before it (FreeRDP's encoder never sends one either).
+            // Scanlines start with a raw byte, as FreeRDP's encoder does.
             if x > 0 && pending == 0 && c == last && r >= 3 {
                 emitRun(r, value: c, into: &out)
                 x += r
@@ -73,7 +72,7 @@ public enum Planar {
     private static func emit(raw: ArraySlice<UInt8>, run: Int, into out: inout [UInt8]) {
         var raw = raw
         while raw.count > 15 {
-            out.append(0x0F)
+            out.append(0xF0)
             out.append(contentsOf: raw.prefix(15))
             raw = raw.dropFirst(15)
         }
@@ -82,7 +81,7 @@ public enum Planar {
         // Leave 0 or at least 3 for emitRun, so the remainder is still a run.
         if run - first > 0 && run - first < 3 { first = run - 3 }
         if first < 3 { first = 0 }
-        out.append(UInt8(first << 4) | UInt8(raw.count))
+        out.append(UInt8(raw.count << 4) | UInt8(first))
         out.append(contentsOf: raw)
         emitRun(run - first, value: value, into: &out)
     }
@@ -92,22 +91,22 @@ public enum Planar {
         var run = count
         while run > 0 {
             if run >= 47 {
-                out.append(0x2F); run -= 47
+                out.append(0xF2); run -= 47
             } else if run >= 32 {
-                out.append(0x20 | UInt8(run - 32)); run = 0
+                out.append(UInt8(run - 32) << 4 | 0x02); run = 0
             } else if run >= 16 {
-                out.append(0x10 | UInt8(run - 16)); run = 0
+                out.append(UInt8(run - 16) << 4 | 0x01); run = 0
             } else if run >= 3 {
-                out.append(UInt8(run << 4)); run = 0
+                out.append(UInt8(run)); run = 0
             } else {
-                out.append(UInt8(run))
+                out.append(UInt8(run << 4))
                 for _ in 0..<run { out.append(value) }
                 run = 0
             }
         }
     }
 
-    public enum DecodeError: Error { case truncated, unsupported(UInt8), overrun, runAtScanlineStart }
+    public enum DecodeError: Error { case truncated, unsupported(UInt8), overrun }
 
     /// Decodes to top-down BGRA (alpha 0xFF). Supports colour loss level 0 without subsampling,
     /// with or without RLE and alpha, which is what RDPete sends.
@@ -129,9 +128,8 @@ public enum Planar {
                     while x < width {
                         guard pos < data.count else { throw DecodeError.truncated }
                         let control = data[pos]; pos += 1
-                        var run = Int(control >> 4), raw = Int(control & 0x0F)
-                        // Be as strict as Windows App: a scanline must start with a raw byte.
-                        if x == 0 && (raw == 0 || run == 1 || run == 2) { throw DecodeError.runAtScanlineStart }
+                        // Low nibble is the run length, high nibble the raw byte count (as in FreeRDP).
+                        var run = Int(control & 0x0F), raw = Int(control >> 4)
                         if run == 1 { run = 16 + raw; raw = 0 } else if run == 2 { run = 32 + raw; raw = 0 }
                         guard x + raw + run <= width else { throw DecodeError.overrun }
                         guard pos + raw <= data.count else { throw DecodeError.truncated }

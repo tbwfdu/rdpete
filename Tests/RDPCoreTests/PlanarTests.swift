@@ -49,25 +49,30 @@ final class PlanarTests: XCTestCase {
 
     func testKnownEncoding() {
         // One red row: 5 x 0x40 then 0x41. Green and blue rows all zero.
-        // Red: raw 0x40 then run of 4, then raw 0x41: [0x41, 0x40], [0x01, 0x41].
-        // Green, blue: raw 0 then a run of 5: [0x51, 0x00] (a scanline never starts with a bare run).
+        // Control byte is raw count << 4 | run length (checked against FreeRDP's decoder).
+        // Red: raw 0x40 then run of 4, then raw 0x41: [0x14, 0x40], [0x10, 0x41].
+        // Green, blue: raw 0 then a run of 5: [0x15, 0x00].
         let row: [UInt8] = [0x40, 0x40, 0x40, 0x40, 0x40, 0x41]
         var px = [UInt8](repeating: 0, count: 6 * 4)
         for x in 0..<6 { px[x * 4 + 2] = row[x] }
         let enc = px.withUnsafeBufferPointer { Planar.encode(bgra: $0.baseAddress!, width: 6, height: 1, stride: 24) }
-        XCTAssertEqual(enc, [0x30, 0x41, 0x40, 0x01, 0x41, 0x51, 0x00, 0x51, 0x00])
+        XCTAssertEqual(enc, [0x30, 0x14, 0x40, 0x10, 0x41, 0x15, 0x00, 0x15, 0x00])
     }
 
     func testDeltaCoding() {
         // Second row of one red value: 10 above 20 gives delta -10, coded as 19; +10 coded as 20.
         let px: [UInt8] = [0, 0, 20, 0, 0, 0, 30, 0, 0, 0, 10, 0, 0, 0, 40, 0]
         let enc = px.withUnsafeBufferPointer { Planar.encode(bgra: $0.baseAddress!, width: 2, height: 2, stride: 8) }
-        XCTAssertEqual(Array(enc.prefix(7)), [0x30, 0x02, 20, 30, 0x02, 19, 20])
+        XCTAssertEqual(Array(enc.prefix(7)), [0x30, 0x20, 20, 30, 0x20, 19, 20])
     }
 
-    func testDecoderRejectsBareRunAtScanlineStart() {
-        // Header, then a red scanline that is only a run of 4 (what Windows App rejected).
-        XCTAssertThrowsError(try Planar.decode([0x30, 0x40, 0x40, 0x40], width: 4, height: 1))
+    func testDecodesFreeRDPStyleLongRuns() {
+        // One 50-pixel red scanline as FreeRDP writes it: raw 7 + run 15 (0x1F), then runs of
+        // 32+2 (0x22). Green and blue: run 16+15 (0xF1) then 16+3 (0x31), from the initial 0.
+        let data: [UInt8] = [0x30, 0x1F, 7, 0x22, 0xF1, 0x31, 0xF1, 0x31]
+        let px = try! Planar.decode(data, width: 50, height: 1)
+        XCTAssertEqual((0..<50).map { px[$0 * 4 + 2] }, [UInt8](repeating: 7, count: 50))
+        XCTAssertEqual((0..<50).map { px[$0 * 4 + 1] }, [UInt8](repeating: 0, count: 50))
     }
 
     func testUnchangedRowsStartWithRawByte() {
