@@ -75,6 +75,11 @@ final class RemoteAppSession {
         self.testMode = testMode
     }
 
+    /// Send the Mac menu bar as a strip window. Off for macOS clients: Windows App centres it
+    /// over the app like a dialog (and blocks the app when it has an owner), and a Mac
+    /// already has a menu bar of its own.
+    var showMenuStrip = true
+
     var bundleIDs: [String] { queue.sync { Array(publishers.keys) } }
 
     /// Blocks until the client's first program is running (or the timeout passes).
@@ -270,10 +275,7 @@ final class RemoteAppSession {
                                            x: x, y: y, width: w, height: h, isPopup: popup))
         }
         let frontPID = list.lazy.compactMap { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value }.first { pids.contains($0) }
-        if !debug.contains("no-popup"), var strip = menuStripWindow(frontPID: frontPID) {
-            // Owned by the app's main window, like a real menu: Windows App centres an ownerless
-            // popup over the app window as if it were a dialog.
-            strip.owner = frontPID.flatMap { mainByPID[$0] } ?? 0
+        if showMenuStrip, !debug.contains("no-popup"), let strip = menuStripWindow(frontPID: frontPID) {
             out.insert(strip, at: 0)
         }
         return out

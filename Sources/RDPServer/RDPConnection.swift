@@ -529,6 +529,7 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
         if isRemoteApp {
             let ra = RemoteAppSession(output: self, displayID: d.displayID, geometry: geometry ?? d.geometry, testMode: false)
             ra.iconCaches = clientCaps.iconCaches; ra.iconCacheEntries = clientCaps.iconCacheEntries
+            ra.showMenuStrip = !clientCaps.isMac
             stateLock.lock(); remoteApp = ra; stateLock.unlock()
             ra.begin()
         }
