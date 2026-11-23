@@ -81,6 +81,9 @@ final class InputInjector {
                 mouseX(flags: flags, x: x, y: y)
             case let .relativeMouse(flags, dx, dy):
                 if keyboardOnly { continue }
+                if flags & (InputEvent.ptrWheel | InputEvent.ptrHWheel) != 0 {
+                    Log.debug(String(format: "input: relative pointer event with wheel flags 0x%04X (not handled)", flags))
+                }
                 let p = CGPoint(x: lastPoint.x + CGFloat(dx), y: lastPoint.y + CGFloat(dy))
                 moveTo(p)
                 if flags & (InputEvent.ptrButton1 | InputEvent.ptrButton2 | InputEvent.ptrButton3) != 0 {
@@ -280,8 +283,15 @@ final class InputInjector {
         let h = Int32(wheelRemainder.h.rounded(.towardZero))
         wheelRemainder.v -= Double(v)
         wheelRemainder.h -= Double(h)
+        if Log.minimumLevel <= .debug {
+            Log.debug("input: wheel \(vertical != 0 ? "vertical \(vertical)" : "horizontal \(horizontal)") at display point " +
+                      "\(Int(p.x)),\(Int(p.y)) -> scroll \(v),\(h) px\(v == 0 && h == 0 ? " (held until it adds up)" : "")")
+        }
         guard v != 0 || h != 0,
-              let ev = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: v, wheel2: h, wheel3: 0) else { return }
+              let ev = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: v, wheel2: h, wheel3: 0) else {
+            if v != 0 || h != 0 { Log.warning("input: could not create a scroll event") }
+            return
+        }
         ev.location = p
         ev.flags = merged(ev.flags)
         ev.post(tap: .cghidEventTap)
