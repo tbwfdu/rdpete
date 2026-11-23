@@ -128,6 +128,33 @@ final class EGFXGraphics {
     private let sendLock = NSLock()
     var framesSent: UInt64 = 0
     var onAudio: ((CMSampleBuffer) -> Void)?
+    /// Frame flow counters for the debug summary every 2 s (captured, acknowledged).
+    private var framesCaptured = 0, framesAcked = 0
+    private var lastStats = (captured: 0, sent: UInt64(0), acked: 0)
+    private var statsTimer: DispatchSourceTimer?
+
+    /// Logs frame flow every 2 s while it changes or is stuck, to tell a stalled client from a
+    /// stalled capture.
+    private func startStats() {
+        let t = DispatchSource.makeTimerSource(queue: control)
+        t.schedule(deadline: .now() + 2, repeating: 2)
+        t.setEventHandler { [weak self] in
+            guard let self, Log.minimumLevel <= .debug else { return }
+            self.lock.lock()
+            let c = self.framesCaptured, s = self.framesSent, a = self.framesAcked, p = self.pacing
+            let last = self.lastStats
+            self.lastStats = (c, s, a)
+            self.lock.unlock()
+            let stuck = p.inFlight >= p.maxInFlight && !p.ackSuspended && a == last.acked
+            guard c != last.captured || s != last.sent || a != last.acked || stuck else { return }
+            Log.debug("EGFX: in 2 s captured \(c - last.captured), sent \(s - last.sent), acknowledged \(a - last.acked); " +
+                      "in flight \(p.inFlight)/\(p.maxInFlight)\(p.ackSuspended ? ", acks suspended" : "")" +
+                      "\(p.pending != nil ? ", a frame waiting" : "")\(p.suppressed ? ", output suppressed" : "")" +
+                      "\(stuck ? ", STALLED waiting for the client" : "")")
+        }
+        t.resume()
+        statsTimer = t
+    }
 
     init(output: GraphicsOutput, channelID: UInt32, geometry: SessionGeometry, display: DisplayManager?, railMode: Bool = false) {
         self.railMode = railMode
@@ -188,10 +215,12 @@ final class EGFXGraphics {
         Log.info(String(format: "EGFX: confirmed version 0x%08X, codec %@", sel.capSet.version, codecName))
         send([EGFX.capsConfirm(sel.capSet)])
         control.async { self.startPipeline() }
+        control.async { self.startStats() }
     }
 
     private func frameAcknowledged(suspend: Bool) {
         lock.lock()
+        framesAcked += 1
         if suspend {
             pacing.ackSuspended = true
             pacing.inFlight = 0
@@ -370,6 +399,7 @@ final class EGFXGraphics {
     func stop() {
         lock.lock(); phase = .stopped; let t = closingTimer; closingTimer = nil; lock.unlock()
         t?.cancel()
+        control.async { self.statsTimer?.cancel(); self.statsTimer = nil }
         stopSource()
     }
 
@@ -377,6 +407,7 @@ final class EGFXGraphics {
 
     private func captured(_ pb: CVPixelBuffer, _ pts: CMTime, _ gen: Int, placeholder: Bool = false) {
         lock.lock()
+        if !placeholder { framesCaptured += 1 }
         if gen == pacing.generation && !placeholder { lastFrame = (pb, pts, gen) }
         guard phase == .running, gen == pacing.generation, !pacing.suppressed else { lock.unlock(); return }
         // While locked nothing captured leaves the Mac; only the placeholder is sent.
