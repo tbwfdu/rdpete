@@ -196,15 +196,17 @@ final class InputInjector {
     }
 
     private func mouse(flags: UInt16, x: UInt16, y: UInt16) {
-        let p = point(x: x, y: y)
+        // Wheel events scroll where the pointer is: their coordinates are not reliable
+        // (Windows App on macOS sends 0,0, which scrolled the top-left corner instead).
         if flags & InputEvent.ptrWheel != 0 {
-            scroll(vertical: InputEvent.wheelDelta(flags), horizontal: 0, at: p)
+            scroll(vertical: InputEvent.wheelDelta(flags), horizontal: 0, at: lastPoint)
             return
         }
         if flags & InputEvent.ptrHWheel != 0 {
-            scroll(vertical: 0, horizontal: -InputEvent.wheelDelta(flags), at: p)
+            scroll(vertical: 0, horizontal: -InputEvent.wheelDelta(flags), at: lastPoint)
             return
         }
+        let p = point(x: x, y: y)
         if flags & InputEvent.ptrMove != 0 || flags & 0xF000 == 0 { moveTo(p) }
         if flags & InputEvent.ptrDown != 0 {
             Log.debug("input: button down at client \(x),\(y) of \(target.pixelWidth)x\(target.pixelHeight) " +
