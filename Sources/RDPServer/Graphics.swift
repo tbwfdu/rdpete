@@ -553,11 +553,21 @@ final class EGFXGraphics {
                 Log.debug("EGFX (RemoteApp) sending: \(cmds.joined(separator: " "))")
             }
         }
+        // Whole PDUs per channel message, at most ~4 MB each: Windows App on macOS drops the
+        // connection on a single 66 MB message (an uncompressed 7680x2160 frame).
         var blob: [UInt8] = []
-        blob.reserveCapacity(pdus.reduce(0) { $0 + $1.count })
-        for p in pdus { blob += p }
-        output?.sendDVC(channelID: channelID, ZGFX.segment(blob))
+        blob.reserveCapacity(min(Self.maxMessage, pdus.reduce(0) { $0 + $1.count }))
+        for p in pdus {
+            if !blob.isEmpty && blob.count + p.count > Self.maxMessage {
+                output?.sendDVC(channelID: channelID, ZGFX.segment(blob))
+                blob.removeAll(keepingCapacity: true)
+            }
+            blob += p
+        }
+        if !blob.isEmpty { output?.sendDVC(channelID: channelID, ZGFX.segment(blob)) }
     }
+
+    static let maxMessage = 4 * 1024 * 1024
 }
 
 /// Detects changed 64x64 tiles between BGRA frames and extracts their pixels.
