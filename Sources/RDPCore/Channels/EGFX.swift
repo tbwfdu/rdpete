@@ -38,6 +38,8 @@ public enum EGFX {
     public static let flagSmallCache: UInt32 = 0x02
     public static let flagAVC420Enabled: UInt32 = 0x10
     public static let flagAVCDisabled: UInt32 = 0x20
+    /// 10.7: the client does not support MapSurfaceToScaledOutput/Window (Windows App on macOS sets it).
+    public static let flagScaledMapDisable: UInt32 = 0x80
 
     public struct CapSet {
         public var version: UInt32

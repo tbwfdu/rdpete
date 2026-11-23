@@ -11,6 +11,8 @@ protocol GraphicsOutput: AnyObject {
     func makeFrameSource(geometry: SessionGeometry, pixelFormat: OSType) -> FrameSource?
     func graphicsGeometryChanged(_ g: SessionGeometry)
     func graphicsFailed(_ reason: String)
+    /// RemoteApp: the client cannot stretch window surfaces, so windows must go out unscaled.
+    func graphicsCannotScaleWindows()
 }
 
 /// Shared frame-pacing state: frames in flight until the client acknowledges them.
@@ -67,6 +69,17 @@ final class EGFXGraphics {
     /// client when the session is smaller than the client's desktop (it is capped for H.264).
     private var railScale = (x: 1.0, y: 1.0)
     private var confirmedVersion: UInt32 = 0
+    private var confirmedFlags: UInt32 = 0
+    /// MapSurfaceToScaledWindow needs 10.7 without the SCALEDMAP_DISABLE flag.
+    private var clientScalesWindows: Bool {
+        confirmedVersion >= EGFX.version107 && confirmedFlags & EGFX.flagScaledMapDisable == 0
+    }
+    /// Whether the client can stretch window surfaces; nil until it has sent its capabilities.
+    var canScaleWindows: Bool? {
+        lock.lock(); defer { lock.unlock() }
+        return confirmedVersion == 0 ? nil : clientScalesWindows
+    }
+
     func setRailScale(x: Double, y: Double) {
         lock.lock(); railScale = (x, y); lock.unlock()
     }
@@ -161,11 +174,14 @@ final class EGFXGraphics {
         lock.lock()
         useAVC = sel.avc420
         confirmedVersion = sel.capSet.version
+        confirmedFlags = sel.capSet.flags
         codecName = useAVC ? "H.264 (AVC420)" : "uncompressed"
-        let unscalable = railMode && (railScale.x != 1 || railScale.y != 1) && sel.capSet.version < EGFX.version107
+        let unscalable = railMode && (railScale.x != 1 || railScale.y != 1) && !clientScalesWindows
         lock.unlock()
         if unscalable {
-            Log.warning("RemoteApp: the client cannot stretch windows (needs graphics pipeline 10.7); window content will be the wrong size")
+            Log.warning("RemoteApp: the client cannot stretch windows (scaled mapping disabled); windows are sent unscaled, so positions may not match")
+            lock.lock(); railScale = (1, 1); lock.unlock()
+            output?.graphicsCannotScaleWindows()
         }
         Log.info(String(format: "EGFX: confirmed version 0x%08X, codec %@", sel.capSet.version, codecName))
         send([EGFX.capsConfirm(sel.capSet)])
@@ -467,7 +483,7 @@ final class EGFXGraphics {
         let running = phase == .running
         let sid = surfaceID
         let g = geometry
-        let scale = railScale, scaled = confirmedVersion >= EGFX.version107 && (railScale.x != 1 || railScale.y != 1)
+        let scale = railScale, scaled = clientScalesWindows && (railScale.x != 1 || railScale.y != 1)
         lock.unlock()
         guard changed, running else { return }
 

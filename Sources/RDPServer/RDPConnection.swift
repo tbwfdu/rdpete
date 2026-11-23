@@ -529,6 +529,11 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
     private func configureRailScale(_ ra: RemoteAppSession, geometry g: SessionGeometry) {
         let cw = Int(clientData.desktopWidth), ch = Int(clientData.desktopHeight)
         guard cw > g.pixelWidth + 1 || ch > g.pixelHeight + 1 else { return }
+        stateLock.lock(); let known = egfx?.canScaleWindows; stateLock.unlock()
+        if known == false {
+            Log.warning("RemoteApp: client desktop \(cw)x\(ch) is larger than the session \(g), and the client cannot stretch windows")
+            return
+        }
         let kx = Double(cw) / Double(g.pixelWidth), ky = Double(ch) / Double(g.pixelHeight)
         ra.clientScale = (kx, ky)
         stateLock.lock(); railScale = (kx, ky); let e = egfx; stateLock.unlock()
@@ -815,6 +820,11 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
         server?.connectionUpdated(self)
     }
 
+    func graphicsCannotScaleWindows() {
+        stateLock.lock(); railScale = (1, 1); let ra = remoteApp; stateLock.unlock()
+        ra?.setClientScale(x: 1, y: 1)
+    }
+
     func graphicsFailed(_ reason: String) {
         Log.error("\(info.clientAddress): \(reason)")
         terminate(errorInfo: ShareControl.errinfoServerInsufficientPrivileges, wait: false)
@@ -839,7 +849,8 @@ final class RDPConnection: GraphicsOutput, RemoteAppOutput {
 
     /// Records the most recent PDUs in each direction so an abrupt client disconnect can be explained.
     private func trace(_ dir: String, _ what: String, _ bytes: [UInt8], count: Int? = nil) {
-        guard isRemoteApp else { return }
+        // Audio streams continuously and would push everything else out of the ring.
+        guard isRemoteApp, what != RDPSND.channelName else { return }
         let ms = Int(Date().timeIntervalSince(traceT0) * 1000)
         let head = bytes.prefix(24).map { String(format: "%02x", $0) }.joined()
         let line = "+\(ms)ms \(dir) \(what) len \(count ?? bytes.count) \(head)"

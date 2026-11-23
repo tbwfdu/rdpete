@@ -23,6 +23,7 @@ struct Options {
     var frames = 30
     var resize: (Int, Int)?
     var avc = true
+    var scaledMap = true
     var gfx = true
     var tlsOnly = false
     var out: String?
@@ -41,6 +42,7 @@ func usage() -> Never {
       --frames N         frames to receive before finishing (default 30)
       --resize WxH       request a resize after the first frames
       --no-avc           advertise only EGFX 8.0 (uncompressed frames)
+      --no-scaled-map    set SCALEDMAP_DISABLE in the 10.7 capabilities (as Windows App on macOS does)
       --no-gfx           do not advertise the graphics pipeline (bitmap updates)
       --tls-only         offer TLS only (no NLA); credentials go in Client Info
       --out file.png     save the last decoded frame
@@ -71,6 +73,7 @@ func parseOptions() -> Options {
         case "--frames": o.frames = Int(val()) ?? 30
         case "--resize": o.resize = size(val())
         case "--no-avc": o.avc = false
+        case "--no-scaled-map": o.scaledMap = false
         case "--no-gfx": o.gfx = false
         case "--tls-only": o.tlsOnly = true
         case "--out": o.out = val()
@@ -544,7 +547,7 @@ func handleDrdynvc(_ msg: [UInt8]) throws {
             var caps = ByteWriter()
             if opts.avc {
                 caps.u16le(2)
-                caps.u32le(EGFX.version107); caps.u32le(4); caps.u32le(0)
+                caps.u32le(EGFX.version107); caps.u32le(4); caps.u32le(opts.scaledMap ? 0 : EGFX.flagScaledMapDisable)
                 caps.u32le(EGFX.version81); caps.u32le(4); caps.u32le(EGFX.flagAVC420Enabled)
             } else {
                 caps.u16le(1)

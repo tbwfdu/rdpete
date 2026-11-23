@@ -91,6 +91,16 @@ final class RemoteAppSession {
     private func sx(_ v: Int) -> Int { Int((Double(v) / clientScale.x).rounded()) }
     private func sy(_ v: Int) -> Int { Int((Double(v) / clientScale.y).rounded()) }
 
+    /// Changes the scale after windows may have been sent (the graphics pipeline reports later
+    /// whether the client can stretch windows); known windows are re-sent at the new scale.
+    func setClientScale(x: Double, y: Double) {
+        queue.async {
+            guard self.clientScale != (x, y) else { return }
+            self.clientScale = (x, y)
+            for (id, var w) in self.known { w.width = -1; self.known[id] = w }
+        }
+    }
+
     /// A window in client coordinates.
     private func forClient(_ w: WindowOrders.Window) -> WindowOrders.Window {
         var c = w
