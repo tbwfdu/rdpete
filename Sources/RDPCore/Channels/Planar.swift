@@ -34,6 +34,10 @@ public enum Planar {
         return out
     }
 
+    /// Largest bitmap RDPete sends as one planar image; bigger regions are split into tiles of
+    /// this size, as Microsoft's and FreeRDP's servers do.
+    public static let maxTile = 64
+
     /// Run-length encodes one scanline of (delta-coded) plane values (MS-RDPEGDI 2.2.2.5.1.1).
     /// Each segment is a control byte (run length << 4 | raw count), the raw bytes, then a run
     /// repeating the last value written; run fields 1 and 2 mean runs of 16+ and 32+ with no raw bytes.
@@ -47,7 +51,9 @@ public enum Planar {
             var r = 1
             while x + r < n && v[x + r] == c { r += 1 }
             let pending = x - rawStart
-            if pending == 0 && c == last && r >= 3 {
+            // A scanline always starts with a raw byte: Windows App closes the graphics channel
+            // on a run with no raw byte before it (FreeRDP's encoder never sends one either).
+            if x > 0 && pending == 0 && c == last && r >= 3 {
                 emitRun(r, value: c, into: &out)
                 x += r
                 rawStart = x
@@ -101,7 +107,7 @@ public enum Planar {
         }
     }
 
-    public enum DecodeError: Error { case truncated, unsupported(UInt8), overrun }
+    public enum DecodeError: Error { case truncated, unsupported(UInt8), overrun, runAtScanlineStart }
 
     /// Decodes to top-down BGRA (alpha 0xFF). Supports colour loss level 0 without subsampling,
     /// with or without RLE and alpha, which is what RDPete sends.
@@ -124,6 +130,8 @@ public enum Planar {
                         guard pos < data.count else { throw DecodeError.truncated }
                         let control = data[pos]; pos += 1
                         var run = Int(control >> 4), raw = Int(control & 0x0F)
+                        // Be as strict as Windows App: a scanline must start with a raw byte.
+                        if x == 0 && (raw == 0 || run == 1 || run == 2) { throw DecodeError.runAtScanlineStart }
                         if run == 1 { run = 16 + raw; raw = 0 } else if run == 2 { run = 32 + raw; raw = 0 }
                         guard x + raw + run <= width else { throw DecodeError.overrun }
                         guard pos + raw <= data.count else { throw DecodeError.truncated }

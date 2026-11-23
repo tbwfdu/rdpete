@@ -493,23 +493,35 @@ final class EGFXGraphics {
         lock.unlock()
         var pdus = [EGFX.startFrame(id: fid)]
         let planar = usePlanar
-        var bitmaps = [[UInt8]](repeating: [], count: rects.count)
+        var raw = 0, sent = 0
         if planar {
+            // Tiles of at most 64x64, each pointing into its changed region's pixels.
+            var tiles: [(rect: Int, x: Int, w: Int)] = []
+            for (i, r) in rects.enumerated() {
+                for x in stride(from: 0, to: r.w, by: Planar.maxTile) { tiles.append((i, x, min(Planar.maxTile, r.w - x))) }
+            }
+            var bitmaps = [[UInt8]](repeating: [], count: tiles.count)
             bitmaps.withUnsafeMutableBufferPointer { out in
-                DispatchQueue.concurrentPerform(iterations: rects.count) { i in
-                    let r = rects[i]
+                DispatchQueue.concurrentPerform(iterations: tiles.count) { i in
+                    let t = tiles[i], r = rects[t.rect]
                     out[i] = r.pixels.withUnsafeBufferPointer {
-                        Planar.encode(bgra: $0.baseAddress!, width: r.w, height: r.h, stride: r.w * 4)
+                        Planar.encode(bgra: $0.baseAddress! + t.x * 4, width: t.w, height: r.h, stride: r.w * 4)
                     }
                 }
             }
-        }
-        var raw = 0, sent = 0
-        for (i, r) in rects.enumerated() {
-            let rect = EGFX.Rect(left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h)
-            let bitmap = planar ? bitmaps[i] : r.pixels
-            raw += r.pixels.count; sent += bitmap.count
-            pdus.append(EGFX.wireToSurface1(surface: sid, codec: planar ? .planar : .uncompressed, rect: rect, bitmap: bitmap))
+            for (i, t) in tiles.enumerated() {
+                let r = rects[t.rect]
+                let rect = EGFX.Rect(left: r.x + t.x, top: r.y, right: r.x + t.x + t.w, bottom: r.y + r.h)
+                sent += bitmaps[i].count
+                pdus.append(EGFX.wireToSurface1(surface: sid, codec: .planar, rect: rect, bitmap: bitmaps[i]))
+            }
+            raw = rects.reduce(0) { $0 + $1.pixels.count }
+        } else {
+            for r in rects {
+                let rect = EGFX.Rect(left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h)
+                raw += r.pixels.count; sent += r.pixels.count
+                pdus.append(EGFX.wireToSurface1(surface: sid, codec: .uncompressed, rect: rect, bitmap: r.pixels))
+            }
         }
         lock.lock(); bytesRaw += raw; bytesEncoded += sent; lock.unlock()
         sendLock.lock()

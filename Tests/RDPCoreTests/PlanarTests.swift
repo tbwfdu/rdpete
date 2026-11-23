@@ -50,12 +50,12 @@ final class PlanarTests: XCTestCase {
     func testKnownEncoding() {
         // One red row: 5 x 0x40 then 0x41. Green and blue rows all zero.
         // Red: raw 0x40 then run of 4, then raw 0x41: [0x41, 0x40], [0x01, 0x41].
-        // Green, blue: a run of 6 zeros repeating the initial value 0: [0x60].
+        // Green, blue: raw 0 then a run of 5: [0x51, 0x00] (a scanline never starts with a bare run).
         let row: [UInt8] = [0x40, 0x40, 0x40, 0x40, 0x40, 0x41]
         var px = [UInt8](repeating: 0, count: 6 * 4)
         for x in 0..<6 { px[x * 4 + 2] = row[x] }
         let enc = px.withUnsafeBufferPointer { Planar.encode(bgra: $0.baseAddress!, width: 6, height: 1, stride: 24) }
-        XCTAssertEqual(enc, [0x30, 0x41, 0x40, 0x01, 0x41, 0x60, 0x60])
+        XCTAssertEqual(enc, [0x30, 0x41, 0x40, 0x01, 0x41, 0x51, 0x00, 0x51, 0x00])
     }
 
     func testDeltaCoding() {
@@ -63,6 +63,19 @@ final class PlanarTests: XCTestCase {
         let px: [UInt8] = [0, 0, 20, 0, 0, 0, 30, 0, 0, 0, 10, 0, 0, 0, 40, 0]
         let enc = px.withUnsafeBufferPointer { Planar.encode(bgra: $0.baseAddress!, width: 2, height: 2, stride: 8) }
         XCTAssertEqual(Array(enc.prefix(7)), [0x30, 0x02, 20, 30, 0x02, 19, 20])
+    }
+
+    func testDecoderRejectsBareRunAtScanlineStart() {
+        // Header, then a red scanline that is only a run of 4 (what Windows App rejected).
+        XCTAssertThrowsError(try Planar.decode([0x30, 0x40, 0x40, 0x40], width: 4, height: 1))
+    }
+
+    func testUnchangedRowsStartWithRawByte() {
+        let w = 64, h = 64
+        let px = [UInt8](repeating: 0x80, count: w * h * 4)
+        let enc = roundTrip(px, w, h)
+        // Each delta row is raw 0 + run of 63 = control 0x2F... split as (15<<4)|1, 0, then 48 more.
+        XCTAssertLessThan(enc.count, 64 * 3 * 6)
     }
 
     func testFullFrameSpeed() {
