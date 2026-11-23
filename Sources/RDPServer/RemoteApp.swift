@@ -385,7 +385,12 @@ final class RemoteAppSession {
         for id in Array(lastRaw.keys) where !onScreen.contains(id) { lastRaw[id] = nil; minimizing.remove(id) }
         for w in windows {
             if let old = known[w.id] {
-                if old != w { orders.append(WindowOrders.window(w, isNew: false)) }
+                if old != w {
+                    orders.append(WindowOrders.window(w, isNew: false))
+                    if old.x != w.x || old.y != w.y || old.width != w.width || old.height != w.height {
+                        Log.debug("RemoteApp: window \(w.id) now \(w.width)x\(w.height) at \(w.x),\(w.y)")
+                    }
+                }
             } else {
                 orders.append(WindowOrders.window(w, isNew: true))
                 if !w.isPopup, !iconSent.contains(w.id), iconCaches > 0, iconCacheEntries > 0, let icon = iconOrders(for: w.id) {
@@ -704,7 +709,20 @@ final class RemoteAppSession {
     }
 
     private func move(windowID: UInt32, left: Int, top: Int, right: Int, bottom: Int) {
-        guard let (w, _) = axWindow(windowID) else { return }
+        guard let (w, _) = axWindow(windowID) else {
+            Log.debug("RemoteApp: client moved unknown window \(windowID) to \(left),\(top) to \(right),\(bottom)")
+            return
+        }
+        defer {
+            var pv: CFTypeRef?, sv: CFTypeRef?
+            var p = CGPoint.zero, s = CGSize.zero
+            AXUIElementCopyAttributeValue(w, kAXPositionAttribute as CFString, &pv)
+            AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &sv)
+            if let pv { AXValueGetValue(pv as! AXValue, .cgPoint, &p) }
+            if let sv { AXValueGetValue(sv as! AXValue, .cgSize, &s) }
+            Log.debug("RemoteApp: client moved window \(windowID) to \(left),\(top) to \(right),\(bottom); " +
+                      "Mac window now at \(Int(p.x)),\(Int(p.y)) size \(Int(s.width))x\(Int(s.height)) points")
+        }
         let db = CGDisplayBounds(displayID)
         let sx = db.width / CGFloat(max(1, geometry.pixelWidth)), sy = db.height / CGFloat(max(1, geometry.pixelHeight))
         var origin = CGPoint(x: db.minX + CGFloat(left) * sx, y: db.minY + CGFloat(top) * sy)

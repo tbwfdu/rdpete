@@ -203,6 +203,10 @@ final class InputInjector {
             return
         }
         if flags & InputEvent.ptrMove != 0 || flags & 0xF000 == 0 { moveTo(p) }
+        if flags & InputEvent.ptrDown != 0 {
+            Log.debug("input: button down at client \(x),\(y) of \(target.pixelWidth)x\(target.pixelHeight) " +
+                      "-> display point \(Int(p.x)),\(Int(p.y))")
+        }
         mouse(flags: flags, at: p)
     }
 
