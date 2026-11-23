@@ -539,6 +539,9 @@ final class RemoteAppSession {
                 }
             }
         }
+        if Log.minimumLevel <= .debug {
+            for case let .mouse(f, x, y) in events where f & InputEvent.ptrDown != 0 { logHit(x: Int(x), y: Int(y)) }
+        }
         guard !debug.contains("no-localmove") else { return events }
         var out: [InputEvent] = []
         for e in events {
@@ -562,6 +565,21 @@ final class RemoteAppSession {
             out.append(e)
         }
         return out
+    }
+
+    /// Debug: which window a click landed in, by the server's idea of the layout.
+    private func logHit(x: Int, y: Int) {
+        let (windows, z) = queue.sync { (known, lastZ) }
+        let hit = z.compactMap { windows[$0] }.first { w in
+            !w.minimized && x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height
+        }
+        let layout = z.compactMap { windows[$0] }.filter { !$0.minimized }
+            .map { "\($0.id) \($0.width)x\($0.height) at \($0.x),\($0.y)" }.joined(separator: "; ")
+        if let w = hit {
+            Log.debug("RemoteApp: click at \(x),\(y) is in window \(w.id) at offset \(x - w.x),\(y - w.y)")
+        } else {
+            Log.debug("RemoteApp: click at \(x),\(y) is in no window; windows front to back: \(layout)")
+        }
     }
 
     /// Starts a local move if (x, y) is on a draggable part of a published window's title bar.
