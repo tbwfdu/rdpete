@@ -19,6 +19,30 @@ An RDP server for macOS, written from Microsoft's open protocol specifications i
 | RemoteApp | Mac app windows appear as native windows on the client (MS-RDPERP), with taskbar buttons, icons, popups and a menu strip; launched via `remoteapplicationprogram` in an .rdp file |
 | Published app | Show one app instead of the desktop: it is launched, kept frontmost and maximized, other apps are hidden and left out of the picture, app-switching shortcuts are blocked, and quitting it ends the session. Set one for everyone, or let clients pick from an allowed list with the .rdp `alternate shell` setting |
 
+## Screenshots
+
+The menu bar menu starts and stops the server, copies the address and opens Settings.
+
+<img src="docs/screenshots/001-menu-bar-menu.png" width="520" alt="RDPete menu bar menu">
+
+Settings, General: server status, port, who can connect and session options.
+
+<img src="docs/screenshots/002-settings-general.png" width="620" alt="RDPete settings, General page">
+
+Settings, Security: the RDP user name and password, and network-level authentication.
+
+<img src="docs/screenshots/003-settings-security.png" width="620" alt="RDPete settings, Security page">
+
+Settings, Display: virtual display, resolution and video quality.
+
+<img src="docs/screenshots/004-settings-display.png" width="620" alt="RDPete settings, Display page">
+
+Settings, Permissions: Screen Recording and Accessibility must both be granted before a session works.
+
+<img src="docs/screenshots/005-settings-permissions.png" width="620" alt="RDPete settings, Permissions page">
+
+(The screenshots use example values only.)
+
 ## Requirements
 
 - macOS 15 or later (Apple silicon or Intel)
