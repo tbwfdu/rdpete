@@ -204,3 +204,7 @@ Sources/RDPete      menu-bar app, settings UI, command line
 Sources/RDPProbe    rdpete-probe test client
 Tests/RDPCoreTests  includes MS-NLMP test vectors
 ```
+
+## License
+
+Released under the [MIT License](LICENSE). Use is also subject to the Omnissa Flings License Agreement.
